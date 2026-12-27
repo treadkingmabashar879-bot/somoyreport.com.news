@@ -6,7 +6,6 @@ import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
-import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 
 dotenv.config();
 
@@ -30,6 +29,31 @@ const APP_ROOT = (() => {
     }
   }
   return candidates[0];
+})();
+
+interface FirebaseAppletConfig {
+  projectId: string;
+  appId: string;
+  apiKey: string;
+  authDomain: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+}
+
+const firebaseConfig: FirebaseAppletConfig = (() => {
+  const configCandidates = [
+    path.join(APP_ROOT, 'firebase-applet-config.json'),
+    path.join(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(CURRENT_DIR, 'firebase-applet-config.json'),
+    path.resolve(CURRENT_DIR, '..', 'firebase-applet-config.json'),
+  ];
+  for (const candidate of configCandidates) {
+    if (fs.existsSync(candidate)) {
+      return JSON.parse(fs.readFileSync(candidate, 'utf-8')) as FirebaseAppletConfig;
+    }
+  }
+  throw new Error('firebase-applet-config.json not found');
 })();
 
 const app = express();
