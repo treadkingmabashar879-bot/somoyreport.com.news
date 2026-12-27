@@ -7,7 +7,13 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 
-dotenv.config();
+try {
+  if (!process.env.VERCEL) {
+    dotenv.config();
+  }
+} catch {
+  // ignore dotenv errors in serverless runtime
+}
 
 const CURRENT_DIR =
   typeof __dirname !== 'undefined' && __dirname
@@ -41,6 +47,16 @@ interface FirebaseAppletConfig {
   messagingSenderId?: string;
 }
 
+const FALLBACK_FIREBASE_CONFIG: FirebaseAppletConfig = {
+  projectId: 'gen-lang-client-0628912980',
+  appId: '1:909858042447:web:839913e99b19985043703a',
+  apiKey: 'AIzaSyDUSQOQkp6_XbMAsLyF9iRWKsmkYcvGOAg',
+  authDomain: 'gen-lang-client-0628912980.firebaseapp.com',
+  firestoreDatabaseId: 'ai-studio-bab891f4-125f-44b0-b21a-36d56f59a92f',
+  storageBucket: 'gen-lang-client-0628912980.firebasestorage.app',
+  messagingSenderId: '909858042447',
+};
+
 const firebaseConfig: FirebaseAppletConfig = (() => {
   const configCandidates = [
     path.join(APP_ROOT, 'firebase-applet-config.json'),
@@ -49,11 +65,15 @@ const firebaseConfig: FirebaseAppletConfig = (() => {
     path.resolve(CURRENT_DIR, '..', 'firebase-applet-config.json'),
   ];
   for (const candidate of configCandidates) {
-    if (fs.existsSync(candidate)) {
-      return JSON.parse(fs.readFileSync(candidate, 'utf-8')) as FirebaseAppletConfig;
+    try {
+      if (fs.existsSync(candidate)) {
+        return JSON.parse(fs.readFileSync(candidate, 'utf-8')) as FirebaseAppletConfig;
+      }
+    } catch {
+      // continue to next candidate
     }
   }
-  throw new Error('firebase-applet-config.json not found');
+  return FALLBACK_FIREBASE_CONFIG;
 })();
 
 const app = express();
@@ -1975,7 +1995,8 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
