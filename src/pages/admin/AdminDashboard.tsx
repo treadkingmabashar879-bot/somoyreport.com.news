@@ -161,7 +161,10 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
     signInWithGoogle,
     signInWithGoogleRedirect,
     signOutUser,
+    refreshAuthProfile,
   } = usePortal();
+
+  const [refreshingRole, setRefreshingRole] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [editingArticle, setEditingArticle] = useState<Article | null>(null);
@@ -619,15 +622,36 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
 
   // Signed in, but not editorial staff
   if (!isStaff) {
+    const activeEmail =
+      user.email ||
+      user.providerData?.find((p) => Boolean(p?.email))?.email ||
+      'Unknown';
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <SeoHead title="Access Restricted" noIndex />
         <div className="max-w-md w-full bg-white border border-slate-200 rounded-lg p-8 space-y-4">
           <h1 className="font-editorial text-xl font-bold text-[#0B1B36]">Access Restricted</h1>
           <p className="text-xs text-slate-600 leading-relaxed">
-            You are signed in as <strong>{user.email}</strong> (Role: <strong>{portalUser?.role || 'reader'}</strong>). Editorial dashboard privileges must be granted by the Super Admin.
+            আপনি <strong>{activeEmail}</strong> হিসেবে লগইন আছেন (Role: <strong>{portalUser?.role || 'reader'}</strong>)।
+            এডমিন অ্যাক্সেস পেতে নিচের বাটনে ক্লিক করে রোল রিফ্রেশ করুন অথবা Super Admin অনুমোদন নিশ্চিত করুন।
           </p>
-          <div className="flex gap-3 pt-2">
+          <div className="flex flex-wrap gap-2 pt-2">
+            <button
+              type="button"
+              disabled={refreshingRole}
+              onClick={async () => {
+                setRefreshingRole(true);
+                try {
+                  await refreshAuthProfile();
+                  await loadAdminData();
+                } finally {
+                  setRefreshingRole(false);
+                }
+              }}
+              className="w-full py-2 text-xs font-semibold bg-[#2563EB] hover:bg-blue-700 text-white rounded disabled:opacity-60"
+            >
+              {refreshingRole ? 'যাচাই করা হচ্ছে...' : 'এডমিন পারমিশন রিফ্রেশ করুন (Refresh Access)'}
+            </button>
             <button
               type="button"
               onClick={() => onNavigatePublic('/')}

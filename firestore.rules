@@ -27,7 +27,10 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        (request.auth.token.firebase is map && request.auth.token.firebase.sign_in_provider == 'google.com')
+      );
     }
 
     function isOwner(userId) {
@@ -406,8 +409,8 @@ service cloud.firestore {
     }
 
     match /admin_invites/{inviteId} {
-      allow get: if isValidId(inviteId) && (isSuperAdmin() || (isVerifiedUser() && existing().email == request.auth.token.email));
-      allow list: if isSuperAdmin() || (isVerifiedUser() && existing().email == request.auth.token.email);
+      allow get: if isValidId(inviteId) && (isSuperAdmin() || (isVerifiedUser() && request.auth.token.email is string && existing().email.lower() == request.auth.token.email.lower()));
+      allow list: if isSuperAdmin() || (isVerifiedUser() && request.auth.token.email is string && existing().email.lower() == request.auth.token.email.lower());
       allow create: if isValidId(inviteId) && isSuperAdmin() && isValidAdminInvite(incoming()) &&
         incoming().invitedBy == request.auth.uid && incoming().createdAt == request.time;
       allow update: if isValidId(inviteId) && isSuperAdmin() && isValidAdminInvite(incoming());

@@ -549,12 +549,25 @@ async function verifyFirebaseAdminFromRequest(
       return { ok: false, error: 'Invalid Firebase session token.' };
     }
     const lookupData = (await lookupResp.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        providerUserInfo?: Array<{ providerId?: string; email?: string }>;
+      }>;
     };
     const u = lookupData.users?.[0];
-    const email = (u?.email || '').trim().toLowerCase();
+    const rawEmail =
+      u?.email ||
+      u?.providerUserInfo?.find((p) => p?.providerId === 'google.com' && p?.email)?.email ||
+      '';
+    const email = rawEmail.trim().toLowerCase();
     const uid = (u?.localId || '').trim();
-    if (!uid || !u?.emailVerified) {
+    const isVerified = Boolean(
+      u?.emailVerified ||
+        u?.providerUserInfo?.some((p) => p?.providerId === 'google.com' && Boolean(p?.email))
+    );
+    if (!uid || !isVerified) {
       return { ok: false, error: 'Verified Google account required.' };
     }
 

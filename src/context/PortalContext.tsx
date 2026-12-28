@@ -18,6 +18,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -73,6 +74,7 @@ interface PortalContextValue {
   signInWithGoogle: () => Promise<void>;
   signInWithGoogleRedirect: () => Promise<void>;
   signOutUser: () => Promise<void>;
+  refreshAuthProfile: () => Promise<void>;
   refreshPortalData: () => Promise<void>;
 }
 
@@ -124,19 +126,36 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     return fromProvider || '';
   }, []);
 
+  const hasVerifiedGoogleAccount = useCallback((firebaseUser: User | null | undefined): boolean => {
+    if (!firebaseUser) return false;
+    if (firebaseUser.emailVerified) return true;
+    return Boolean(
+      firebaseUser.providerData?.some((p) => p?.providerId === 'google.com' && Boolean(p?.email))
+    );
+  }, []);
+
   const syncUserProfile = useCallback(async (firebaseUser: User) => {
     const userRef = doc(db, 'users', firebaseUser.uid);
-    const email = resolveFirebaseUserEmail(firebaseUser);
+    const rawEmail = resolveFirebaseUserEmail(firebaseUser).trim();
+    const cleanEmail = rawEmail.toLowerCase();
+    const isVerified = hasVerifiedGoogleAccount(firebaseUser);
     const isBootstrapAdmin =
-      isBootstrappedSuperAdminEmail(email) &&
-      firebaseUser.emailVerified;
+      isBootstrappedSuperAdminEmail(cleanEmail) &&
+      isVerified;
+
+    const safeDisplayName = (
+      firebaseUser.displayName ||
+      cleanEmail.split('@')[0] ||
+      'Super Admin'
+    ).slice(0, 120);
+    const safePhotoUrl = (firebaseUser.photoURL || '').slice(0, 500);
 
     if (isBootstrapAdmin) {
       setPortalUser((prev) => ({
         uid: firebaseUser.uid,
-        email,
-        displayName: firebaseUser.displayName || prev?.displayName || 'Super Admin',
-        photoURL: firebaseUser.photoURL || prev?.photoURL || '',
+        email: cleanEmail || rawEmail,
+        displayName: safeDisplayName || prev?.displayName || 'Super Admin',
+        photoURL: safePhotoUrl || prev?.photoURL || '',
         role: 'super_admin',
         status: 'active',
       }));
@@ -146,22 +165,27 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const snap = await getDoc(userRef);
       if (snap.exists()) {
         const existingData = snap.data() as PortalUser;
-        if (isBootstrapAdmin && existingData.role !== 'super_admin') {
-          await setDoc(
-            userRef,
-            {
-              uid: firebaseUser.uid,
-              email,
-              displayName: firebaseUser.displayName || existingData.displayName || 'Super Admin',
-              photoURL: firebaseUser.photoURL || existingData.photoURL || '',
+        if (isBootstrapAdmin) {
+          if (
+            existingData.role !== 'super_admin' ||
+            existingData.status !== 'active' ||
+            (cleanEmail && (existingData.email || '').trim().toLowerCase() !== cleanEmail)
+          ) {
+            await updateDoc(userRef, {
+              email: cleanEmail || existingData.email,
+              displayName: (firebaseUser.displayName || existingData.displayName || safeDisplayName).slice(0, 120),
+              photoURL: (firebaseUser.photoURL || existingData.photoURL || '').slice(0, 500),
               role: 'super_admin',
               status: 'active',
-              createdAt: existingData.createdAt || serverTimestamp(),
               updatedAt: serverTimestamp(),
-            },
-            { merge: false }
-          );
-          setPortalUser({ ...existingData, role: 'super_admin', status: 'active' });
+            });
+          }
+          setPortalUser({
+            ...existingData,
+            email: cleanEmail || existingData.email,
+            role: 'super_admin',
+            status: 'active',
+          });
         } else {
           setPortalUser(existingData);
         }
@@ -171,7 +195,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           const logId = `login_${firebaseUser.uid}_${Date.now()}`;
           await setDoc(doc(db, 'activity_logs', logId), {
             actorUid: firebaseUser.uid,
-            actorEmail: email,
+            actorEmail: cleanEmail || rawEmail,
             actorRole: isBootstrapAdmin ? 'super_admin' : existingData.role,
             action: 'ADMIN_LOGIN',
             targetType: 'session',
@@ -183,13 +207,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      // Check if email was invited as staff (only readable when matching verified email)
       const assignedRole: UserRole = isBootstrapAdmin ? 'super_admin' : 'reader';
       const newUserDoc: Record<string, unknown> = {
         uid: firebaseUser.uid,
-        email,
-        displayName: (firebaseUser.displayName || email.split('@')[0] || 'Reader').slice(0, 120),
-        photoURL: (firebaseUser.photoURL || '').slice(0, 500),
+        email: cleanEmail || rawEmail,
+        displayName: safeDisplayName,
+        photoURL: safePhotoUrl,
         role: assignedRole,
         status: 'active',
         createdAt: serverTimestamp(),
@@ -199,7 +222,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       await setDoc(userRef, newUserDoc);
       setPortalUser({
         uid: firebaseUser.uid,
-        email,
+        email: String(newUserDoc.email),
         displayName: String(newUserDoc.displayName),
         photoURL: String(newUserDoc.photoURL),
         role: assignedRole,
@@ -212,7 +235,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       }
       handleFirestoreError(error, OperationType.WRITE, `users/${firebaseUser.uid}`);
     }
-  }, [resolveFirebaseUserEmail]);
+  }, [resolveFirebaseUserEmail, hasVerifiedGoogleAccount]);
 
   const formatAuthError = useCallback((error: unknown): AuthErrorState => {
     const code =
@@ -375,13 +398,21 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
   }, []);
 
+  const refreshAuthProfile = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current) return;
+    await current.reload().catch(() => {});
+    await current.getIdToken(true).catch(() => {});
+    await syncUserProfile(current);
+  }, [syncUserProfile]);
+
   const role = portalUser?.role;
   const resolvedEmail = resolveFirebaseUserEmail(user);
   const isSuperAdmin =
-    Boolean(user?.emailVerified && isBootstrappedSuperAdminEmail(resolvedEmail)) ||
-    role === 'super_admin';
-  const isAdmin = isSuperAdmin || role === 'editor' || role === 'news_manager';
-  const isStaff = isAdmin || role === 'author' || role === 'reporter';
+    Boolean(hasVerifiedGoogleAccount(user) && isBootstrappedSuperAdminEmail(resolvedEmail)) ||
+    (role === 'super_admin' && portalUser?.status !== 'suspended');
+  const isAdmin = isSuperAdmin || ((role === 'editor' || role === 'news_manager') && portalUser?.status !== 'suspended');
+  const isStaff = isAdmin || ((role === 'author' || role === 'reporter') && portalUser?.status !== 'suspended');
 
   return (
     <PortalContext.Provider
@@ -408,6 +439,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         signInWithGoogle,
         signInWithGoogleRedirect,
         signOutUser,
+        refreshAuthProfile,
         refreshPortalData,
       }}
     >

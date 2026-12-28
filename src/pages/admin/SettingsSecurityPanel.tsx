@@ -13,7 +13,12 @@ import {
   Youtube,
 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  BOOTSTRAPPED_SUPER_ADMIN_EMAILS,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from '../../lib/firebase';
 import { formatPortalDate } from '../../lib/i18n';
 import { DEFAULT_HOMEPAGE_SECTIONS, DEFAULT_LEGAL_PAGES } from '../../lib/seedData';
 import type {
@@ -219,6 +224,26 @@ export function SettingsSecurityPanel({
               No public admin registration. Only Super Admins can assign editorial roles to verified Google accounts.
             </p>
           </div>
+        </div>
+
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-950 space-y-1.5">
+          <div className="font-bold flex items-center gap-1.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+            <span>সিস্টেম অনুমোদিত Super Admin অ্যাকাউন্টসমূহ (Auto-Verified):</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {BOOTSTRAPPED_SUPER_ADMIN_EMAILS.map((email) => (
+              <span
+                key={email}
+                className="px-2.5 py-1 bg-white border border-emerald-300 rounded font-mono text-[11px] font-semibold text-[#0B1B36]"
+              >
+                {email}
+              </span>
+            ))}
+          </div>
+          <p className="text-[11px] text-emerald-900">
+            এই ইমেইলগুলো Google দিয়ে লগইন করা মাত্রই স্বয়ংক্রিয়ভাবে Super Admin অ্যাক্সেস পাবে। যদি আগে সাধারণ ইউজার হিসেবে লগইন করা থাকে, তবে নিচের তালিকা থেকে অথবা লগইন করে এক ক্লিকে রিফ্রেশ করলেই অ্যাক্সেস সক্রিয় হয়ে যাবে।
+          </p>
         </div>
 
         <div className="overflow-x-auto">
