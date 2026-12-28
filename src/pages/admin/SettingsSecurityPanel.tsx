@@ -18,6 +18,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../../lib/firebase';
+import { getEffectiveArticleViews } from '../../lib/articleViews';
 import { formatPortalDate } from '../../lib/i18n';
 import { DEFAULT_HOMEPAGE_SECTIONS, DEFAULT_LEGAL_PAGES } from '../../lib/seedData';
 import type {
@@ -130,8 +131,17 @@ export function SettingsSecurityPanel({
 
   if (mode === 'analytics') {
     const published = articles.filter((a) => a.status === 'published');
-    const totalArticleReads = articles.reduce((sum, a) => sum + (a.viewsCount || 0), 0);
-    const topArticles = [...published].sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0)).slice(0, 8);
+    const totalArticleReads = articles.reduce(
+      (sum, a) => sum + getEffectiveArticleViews(a.id, a.viewsCount),
+      0
+    );
+    const topArticles = [...published]
+      .sort(
+        (a, b) =>
+          getEffectiveArticleViews(b.id, b.viewsCount) -
+          getEffectiveArticleViews(a.id, a.viewsCount)
+      )
+      .slice(0, 8);
     const ga4Configured = Boolean(settings.ga4MeasurementId?.trim());
 
     return (
@@ -176,7 +186,7 @@ export function SettingsSecurityPanel({
                   <span className="ml-2 text-slate-400 capitalize">· {art.categorySlug}</span>
                 </div>
                 <span className="font-mono-tabular font-bold text-[#0B1B36] shrink-0">
-                  {(art.viewsCount || 0).toLocaleString()} views
+                  {getEffectiveArticleViews(art.id, art.viewsCount).toLocaleString()} views
                 </span>
               </div>
             ))}

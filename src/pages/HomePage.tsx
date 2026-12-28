@@ -19,6 +19,7 @@ import {
   getAllLocalArchivedArticles,
 } from '../lib/evergreenArchive';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { getEffectiveArticleViews } from '../lib/articleViews';
 import { formatRelativeTime, getArticleHeadline, getArticleSummary, getCategoryName, UI_COPY } from '../lib/i18n';
 import { DEFAULT_HOMEPAGE_SECTIONS } from '../lib/seedData';
 import { EDITORIAL_SLIDER_TAG, selectEditorialSlides } from '../lib/slider';
@@ -38,6 +39,17 @@ export function HomePage({ onNavigate }: HomePageProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [sliderExtras, setSliderExtras] = useState<Article[]>([]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (sessionStorage.getItem('sr_home_visit_logged')) return;
+    sessionStorage.setItem('sr_home_visit_logged', '1');
+    fetch('/api/analytics/view', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page: 'home' }),
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -185,7 +197,14 @@ export function HomePage({ onNavigate }: HomePageProps) {
   }, [articles, heroArticle]);
 
   const mostReadArticles = useMemo(
-    () => [...articles].sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0)).slice(0, 6),
+    () =>
+      [...articles]
+        .sort(
+          (a, b) =>
+            getEffectiveArticleViews(b.id, b.viewsCount) -
+            getEffectiveArticleViews(a.id, a.viewsCount)
+        )
+        .slice(0, 6),
     [articles]
   );
 

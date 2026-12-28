@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { SafeImage } from '../../components/SafeImage';
 import { usePortal } from '../../context/PortalContext';
+import { getEffectiveArticleViews } from '../../lib/articleViews';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { seedInitialPortalData } from '../../lib/seedData';
 import type { Article, Author, Category, Subscriber } from '../../types/news';
@@ -53,6 +54,7 @@ export function AdminOverview({
   const [seeding, setSeeding] = useState(false);
   const [seedMessage, setSeedMessage] = useState<string | null>(null);
   const [serverVisits, setServerVisits] = useState<{ todayVisitors: number; totalViews: number } | null>(null);
+  const [serverArticleViews, setServerArticleViews] = useState<Record<string, number>>({});
 
   useEffect(() => {
     fetch('/api/analytics/summary')
@@ -63,24 +65,38 @@ export function AdminOverview({
         }
       })
       .catch(() => {});
+    fetch('/api/analytics/article-views')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.views && typeof data.views === 'object') {
+          setServerArticleViews(data.views as Record<string, number>);
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  const resolveAdminViews = (art: Article) =>
+    Math.max(
+      getEffectiveArticleViews(art.id, art.viewsCount),
+      Number(serverArticleViews[art.id] || 0)
+    );
 
   const stats = useMemo(() => {
     const published = articles.filter((a) => a.status === 'published');
     const drafts = articles.filter((a) => a.status === 'draft');
     const pending = articles.filter((a) => a.status === 'pending_review');
     const scheduled = articles.filter((a) => a.status === 'scheduled');
-    const totalArticleViews = articles.reduce((sum, a) => sum + (a.viewsCount || 0), 0);
+    const totalArticleViews = articles.reduce((sum, a) => sum + resolveAdminViews(a), 0);
 
     return {
       publishedCount: published.length,
       draftCount: drafts.length,
       pendingCount: pending.length,
       scheduledCount: scheduled.length,
-      totalViews: totalArticleViews + (serverVisits?.totalViews || 0),
+      totalViews: Math.max(totalArticleViews, serverVisits?.totalViews || 0),
       todayVisitors: serverVisits?.todayVisitors ?? 0,
     };
-  }, [articles, serverVisits]);
+  }, [articles, serverVisits, serverArticleViews]);
 
   const categoryBreakdown = useMemo(() => {
     const counts = new Map<string, number>();
@@ -102,9 +118,9 @@ export function AdminOverview({
     () =>
       [...articles]
         .filter((a) => a.status === 'published')
-        .sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0))
+        .sort((a, b) => resolveAdminViews(b) - resolveAdminViews(a))
         .slice(0, 4),
-    [articles]
+    [articles, serverArticleViews]
   );
 
   const workflowColumns = useMemo(() => {
@@ -374,7 +390,7 @@ export function AdminOverview({
                   <div className="flex items-center gap-4 shrink-0">
                     <div className="text-right">
                       <div className="text-sm font-bold text-emerald-700 tabular-nums">
-                        {(art.viewsCount || 0).toLocaleString()}
+                        {resolveAdminViews(art).toLocaleString()}
                       </div>
                       <div className="text-[11px] text-slate-400">Reads</div>
                     </div>

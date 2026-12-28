@@ -18,6 +18,7 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Eye,
   Printer,
 } from 'lucide-react';
 import { AdSlot } from '../components/AdSlot';
@@ -28,6 +29,7 @@ import { SeoHead } from '../components/SeoHead';
 import { usePortal } from '../context/PortalContext';
 import { useAutoPauseOutOfView } from '../hooks/useAutoPauseOutOfView';
 import {
+  formatArticleViews,
   getEffectiveArticleViews,
   recordArticleViewLocally,
 } from '../lib/articleViews';
@@ -251,16 +253,17 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
   }, [slug, articleId, isStaff]);
 
   useEffect(() => {
-    if (!article || article.status !== 'published' || !user?.emailVerified) return;
+    if (!article || article.status !== 'published') return;
+    if (article.id.startsWith('local_') || article.id.startsWith('seed_')) return;
     const fsViewKey = `cdp_fs_viewed_${article.id}`;
     if (sessionStorage.getItem(fsViewKey)) return;
     sessionStorage.setItem(fsViewKey, '1');
     updateDoc(doc(db, 'articles', article.id), {
       viewsCount: increment(1),
     }).catch(() => {
-      // ignore analytics write errors
+      sessionStorage.removeItem(fsViewKey);
     });
-  }, [article?.id, article?.status, user?.emailVerified]);
+  }, [article?.id, article?.status]);
 
   const headline = article ? getArticleHeadline(article, lang) : '';
   const subheadline = article ? getArticleSubheadline(article, lang) : '';
@@ -523,6 +526,17 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
                         </span>
                       </>
                     )}
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 font-medium text-slate-600">
+                      <Eye className="w-3.5 h-3.5 text-[#B91C1C]" />
+                      <span>
+                        {formatArticleViews(
+                          getEffectiveArticleViews(article.id, article.viewsCount),
+                          lang,
+                          'compact'
+                        )}
+                      </span>
+                    </span>
                   </div>
                 </div>
               </div>

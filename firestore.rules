@@ -443,11 +443,12 @@ service cloud.firestore {
               'galleryImages', 'searchTokens', 'publishedYear', 'updatedAt'
             ])
           ) ||
-          (isVerifiedUser() &&
+          (
             existing().status == 'published' &&
             incoming().updatedAt == existing().updatedAt &&
             incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) &&
-            incoming().viewsCount == existing().viewsCount + 1
+            incoming().viewsCount is number &&
+            incoming().viewsCount == existing().get('viewsCount', 0) + 1
           )
         );
       allow delete: if isValidId(articleId) && isAdmin();

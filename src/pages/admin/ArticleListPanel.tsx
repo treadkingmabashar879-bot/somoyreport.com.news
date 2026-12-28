@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { Archive, Edit3, ExternalLink, Plus, Search, Trash2 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
+import { getEffectiveArticleViews } from '../../lib/articleViews';
 import { triggerAutoDistribution } from '../../lib/autoDistribute';
 import { backupDeletedArticle } from '../../lib/evergreenArchive';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
@@ -221,7 +222,7 @@ export function ArticleListPanel({
                     )}
                   </td>
                   <td className="py-3 px-3 text-right font-mono-tabular">
-                    {(art.viewsCount || 0).toLocaleString()}
+                    {getEffectiveArticleViews(art.id, art.viewsCount).toLocaleString()}
                   </td>
                   <td className="py-3 pl-3 text-right">
                     <div className="inline-flex items-center gap-1.5">
