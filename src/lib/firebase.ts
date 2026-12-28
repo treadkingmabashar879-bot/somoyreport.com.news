@@ -41,6 +41,7 @@ export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'treadkingmabashar879@gmail.com';
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAILS = [
   'treadkingmabashar879@gmail.com',
   'mahmudreaz43@gmail.com',
+  'somoyreport.news@gmail.com',
 ];
 
 export function isBootstrappedSuperAdminEmail(email?: string | null): boolean {

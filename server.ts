@@ -520,6 +520,7 @@ const verifiedAdminTokenCache = new Map<string, { uid: string; email: string; ex
 const SERVER_BOOTSTRAPPED_ADMIN_EMAILS = new Set([
   'treadkingmabashar879@gmail.com',
   'mahmudreaz43@gmail.com',
+  'somoyreport.news@gmail.com',
 ]);
 
 async function verifyFirebaseAdminFromRequest(

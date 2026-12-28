@@ -19,7 +19,11 @@ service firebase.storage {
         && request.auth.token.email_verified == true
         && (
           request.auth.uid == userId ||
-          request.auth.token.email == 'treadkingmabashar879@gmail.com'
+          (request.auth.token.email is string && request.auth.token.email.lower() in [
+            'treadkingmabashar879@gmail.com',
+            'mahmudreaz43@gmail.com',
+            'somoyreport.news@gmail.com'
+          ])
         );
     }
   }
