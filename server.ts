@@ -2,7 +2,6 @@ import express from 'express';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
-import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
@@ -768,138 +767,6 @@ function resetIfNewDay() {
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'somoy-report', domain: 'www.somoyreport.com' });
-});
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function createZipBufferFromDir(rootDir: string, archivePrefix: string): Buffer {
-  const files: { absPath: string; relPath: string }[] = [];
-
-  const walk = (dir: string, relBase: string) => {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      if (entry.name === '.DS_Store' || entry.name.endsWith('.tmp')) continue;
-      const abs = path.join(dir, entry.name);
-      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        walk(abs, rel);
-      } else if (entry.isFile()) {
-        files.push({ absPath: abs, relPath: `${archivePrefix}/${rel}` });
-      }
-    }
-  };
-
-  walk(rootDir, '');
-
-  const localParts: Buffer[] = [];
-  const centralParts: Buffer[] = [];
-  let offset = 0;
-
-  const now = new Date();
-  const dosTime =
-    ((now.getHours() & 0x1f) << 11) |
-    ((now.getMinutes() & 0x3f) << 5) |
-    ((now.getSeconds() >> 1) & 0x1f);
-  const dosDate =
-    (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
-    (((now.getMonth() + 1) & 0x0f) << 5) |
-    (now.getDate() & 0x1f);
-
-  for (const file of files) {
-    const raw = fs.readFileSync(file.absPath);
-    const compressed = zlib.deflateRawSync(raw, { level: 6 });
-    const nameBuf = Buffer.from(file.relPath, 'utf8');
-    const fileCrc = crc32(raw);
-
-    const localHeader = Buffer.alloc(30);
-    localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4); // version needed
-    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 flag
-    localHeader.writeUInt16LE(8, 8); // Deflate
-    localHeader.writeUInt16LE(dosTime, 10);
-    localHeader.writeUInt16LE(dosDate, 12);
-    localHeader.writeUInt32LE(fileCrc, 14);
-    localHeader.writeUInt32LE(compressed.length, 18);
-    localHeader.writeUInt32LE(raw.length, 22);
-    localHeader.writeUInt16LE(nameBuf.length, 26);
-    localHeader.writeUInt16LE(0, 28);
-
-    localParts.push(localHeader, nameBuf, compressed);
-
-    const centralHeader = Buffer.alloc(46);
-    centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(20, 4);
-    centralHeader.writeUInt16LE(20, 6);
-    centralHeader.writeUInt16LE(0x0800, 8);
-    centralHeader.writeUInt16LE(8, 10);
-    centralHeader.writeUInt16LE(dosTime, 12);
-    centralHeader.writeUInt16LE(dosDate, 14);
-    centralHeader.writeUInt32LE(fileCrc, 16);
-    centralHeader.writeUInt32LE(compressed.length, 20);
-    centralHeader.writeUInt32LE(raw.length, 24);
-    centralHeader.writeUInt16LE(nameBuf.length, 28);
-    centralHeader.writeUInt16LE(0, 30);
-    centralHeader.writeUInt16LE(0, 32);
-    centralHeader.writeUInt16LE(0, 34);
-    centralHeader.writeUInt16LE(0, 36);
-    centralHeader.writeUInt32LE(0, 38);
-    centralHeader.writeUInt32LE(offset, 42);
-
-    centralParts.push(centralHeader, nameBuf);
-    offset += localHeader.length + nameBuf.length + compressed.length;
-  }
-
-  const centralSize = centralParts.reduce((acc, b) => acc + b.length, 0);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(files.length, 8);
-  eocd.writeUInt16LE(files.length, 10);
-  eocd.writeUInt32LE(centralSize, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, ...centralParts, eocd]);
-}
-
-app.get('/api/download-dist', (_req, res) => {
-  try {
-    const distPath = path.resolve(APP_ROOT, 'dist');
-    if (!fs.existsSync(distPath) || !fs.existsSync(path.join(distPath, 'index.html'))) {
-      res.status(404).json({ error: 'dist folder not built yet. Run npm run build first.' });
-      return;
-    }
-
-    const zipBuffer = createZipBufferFromDir(distPath, 'dist');
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="somoyreport-dist.zip"');
-    res.setHeader('Content-Length', String(zipBuffer.length));
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(zipBuffer);
-  } catch (err) {
-    console.error('Failed to zip dist folder:', err);
-    res.status(500).json({ error: 'Failed to create dist zip archive.' });
-  }
 });
 
 app.post('/api/analytics/view', (req, res) => {
@@ -2742,14 +2609,37 @@ async function loadProdIndexHtml(distPath: string): Promise<string> {
 
 function registerProductionSpaHandler(targetApp: express.Express) {
   const distPath = path.resolve(APP_ROOT, 'dist');
+  targetApp.get('/version.json', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('CDN-Cache-Control', 'no-store');
+    res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
+    const versionFile = path.join(distPath, 'version.json');
+    if (fs.existsSync(versionFile)) {
+      res.type('application/json').sendFile(versionFile);
+      return;
+    }
+    res.json({
+      buildId: process.env.VERCEL_GIT_COMMIT_SHA || 'live',
+      builtAt: new Date().toISOString(),
+    });
+  });
+
   if (fs.existsSync(distPath)) {
     targetApp.use(
       express.static(distPath, {
         index: false,
         maxAge: '7d',
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
-            res.setHeader('Cache-Control', 'no-cache');
+          const base = path.basename(filePath);
+          if (
+            base === 'sw.js' ||
+            base.startsWith('workbox-') ||
+            base === 'version.json' ||
+            base === 'manifest.webmanifest'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('CDN-Cache-Control', 'no-store');
+            res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
           }
         },
       })
@@ -2764,13 +2654,17 @@ function registerProductionSpaHandler(targetApp: express.Express) {
       ]);
       const finalHtml = injectSocialMetaIntoHtml(rawHtml, socialMeta);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('CDN-Cache-Control', 'no-store');
+      res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
       res.send(finalHtml);
     } catch {
       const indexFile = path.join(distPath, 'index.html');
       if (fs.existsSync(indexFile)) {
-        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('CDN-Cache-Control', 'no-store');
+        res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
         res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
         res.sendFile(indexFile);
       } else {

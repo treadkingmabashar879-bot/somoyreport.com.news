@@ -6,7 +6,14 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const buildId =
+    process.env.VERCEL_GIT_COMMIT_SHA ||
+    `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -58,16 +65,24 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           navigateFallback: null,
           globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/assets/aistudio/**', '**/*.html'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/__\//],
+          globIgnores: ['**/assets/aistudio/**', '**/*.html', '**/version.json'],
+          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/__\//, /^\/version\.json$/],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /\/version\.json(\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/api\//i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: ({request}) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'pages-cache',
-                networkTimeoutSeconds: 4,
+                networkTimeoutSeconds: 2,
                 expiration: {
                   maxEntries: 25,
                   maxAgeSeconds: 60 * 60 * 24,
@@ -108,7 +123,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
@@ -159,6 +174,13 @@ export default defineConfig(() => {
           const indexHtml = path.join(distDir, 'index.html');
           if (fs.existsSync(indexHtml)) {
             fs.copyFileSync(indexHtml, path.join(distDir, '404.html'));
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify({buildId, builtAt: new Date().toISOString()}),
+              'utf8'
+            );
           }
         },
       },
