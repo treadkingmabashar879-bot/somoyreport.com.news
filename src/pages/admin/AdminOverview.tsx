@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Clock,
   Database,
-  Download,
   Eye,
   FileText,
   FolderTree,
@@ -53,8 +52,6 @@ export function AdminOverview({
   const { user, isSuperAdmin, isAdmin, refreshPortalData } = usePortal();
   const [seeding, setSeeding] = useState(false);
   const [seedMessage, setSeedMessage] = useState<string | null>(null);
-  const [downloadingDist, setDownloadingDist] = useState(false);
-  const [distDownloadError, setDistDownloadError] = useState<string | null>(null);
   const [serverVisits, setServerVisits] = useState<{ todayVisitors: number; totalViews: number } | null>(null);
 
   useEffect(() => {
@@ -117,31 +114,6 @@ export function AdminOverview({
       approved: articles.filter((a) => a.status === 'published' || a.status === 'scheduled').slice(0, 5),
     };
   }, [articles]);
-
-  const handleDownloadDistZip = async () => {
-    setDownloadingDist(true);
-    setDistDownloadError(null);
-    try {
-      const response = await fetch('/api/download-dist', { cache: 'no-store' });
-      if (!response.ok) {
-        const errData = await response.json().catch(() => null);
-        throw new Error(errData?.error || `Download failed (${response.status})`);
-      }
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = blobUrl;
-      anchor.download = 'somoyreport-dist.zip';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-    } catch (err) {
-      setDistDownloadError(err instanceof Error ? err.message : 'Failed to download dist.zip.');
-    } finally {
-      setDownloadingDist(false);
-    }
-  };
 
   const handleSeedPortal = async () => {
     if (!user) return;
@@ -235,35 +207,6 @@ export function AdminOverview({
       {seedMessage && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium rounded">
           {seedMessage}
-        </div>
-      )}
-
-      {/* cPanel Production Build Download Card for Super Admin */}
-      {isSuperAdmin && (
-        <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <Download className="w-5 h-5 text-[#0B1B36] mt-0.5 shrink-0" />
-            <div>
-              <h2 className="text-sm font-bold text-[#0B1B36]">
-                cPanel Production Build (dist.zip)
-              </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                ডোমেইন হোস্টিংয়ে (www.somoyreport.com) আপলোডের জন্য বিল্ড করা <span className="font-mono">dist/</span> ফোল্ডারের ZIP ডাউনলোড করুন।
-              </p>
-              {distDownloadError && (
-                <p className="text-xs text-red-700 font-medium mt-1">{distDownloadError}</p>
-              )}
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={downloadingDist}
-            onClick={handleDownloadDistZip}
-            className="px-4 py-2 text-xs font-semibold bg-[#0B1B36] text-white rounded hover:bg-slate-800 whitespace-nowrap disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{downloadingDist ? 'Preparing ZIP...' : 'Download somoyreport-dist.zip'}</span>
-          </button>
         </div>
       )}
 

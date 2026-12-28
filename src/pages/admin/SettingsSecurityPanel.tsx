@@ -5,7 +5,6 @@ import {
   ArrowUp,
   BarChart3,
   CheckCircle2,
-  Download,
   Facebook,
   Linkedin,
   Save,
@@ -65,8 +64,6 @@ export function SettingsSecurityPanel({
   const [selectedLegalKey, setSelectedLegalKey] = useState<LegalPageKey>('about');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [downloadingDist, setDownloadingDist] = useState(false);
-  const [distError, setDistError] = useState<string | null>(null);
   const [serverStats, setServerStats] = useState<{ todayVisitors: number; totalViews: number } | null>(null);
 
   useEffect(() => {
@@ -128,31 +125,6 @@ export function SettingsSecurityPanel({
       handleFirestoreError(error, OperationType.WRITE, 'settings/portal_config');
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleDownloadDistZip = async () => {
-    setDownloadingDist(true);
-    setDistError(null);
-    try {
-      const response = await fetch('/api/download-dist', { cache: 'no-store' });
-      if (!response.ok) {
-        const errData = await response.json().catch(() => null);
-        throw new Error(errData?.error || `Download failed (${response.status})`);
-      }
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = blobUrl;
-      anchor.download = 'somoyreport-dist.zip';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-    } catch (err) {
-      setDistError(err instanceof Error ? err.message : 'Failed to download dist.zip.');
-    } finally {
-      setDownloadingDist(false);
     }
   };
 
@@ -748,27 +720,6 @@ export function SettingsSecurityPanel({
           </div>
         </div>
       </div>
-
-      {isSuperAdmin && mode === 'general' && (
-        <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="text-xs font-bold text-[#0B1B36]">Export Built Production Folder (dist.zip)</div>
-            <p className="text-[11px] text-slate-500">
-              Download the compiled <span className="font-mono">dist/</span> archive for direct extraction on cPanel.
-            </p>
-            {distError && <p className="text-[11px] text-red-600 mt-1">{distError}</p>}
-          </div>
-          <button
-            type="button"
-            disabled={downloadingDist}
-            onClick={handleDownloadDistZip}
-            className="px-3.5 py-2 text-xs font-semibold border border-slate-300 text-[#0B1B36] bg-slate-50 hover:bg-slate-100 rounded inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{downloadingDist ? 'Preparing ZIP...' : 'Download dist.zip'}</span>
-          </button>
-        </div>
-      )}
     </form>
   );
 }

@@ -18,8 +18,7 @@ function createDb(): Firestore {
       return initializeFirestore(
         app,
         {
-          experimentalAutoDetectLongPolling: true,
-          experimentalLongPollingOptions: { timeoutSeconds: 15 },
+          experimentalForceLongPolling: true,
           localCache: memoryLocalCache(),
         },
         firebaseConfig.firestoreDatabaseId

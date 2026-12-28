@@ -331,23 +331,49 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   }, [refreshPortalData]);
 
   useEffect(() => {
-    const unsubLive = onSnapshot(
-      doc(db, 'live_streams', 'main'),
-      (snap) => {
-        if (snap.exists()) {
-          setLiveStream({
-            id: snap.id,
-            ...(snap.data() as Omit<LiveStreamConfig, 'id'>),
-          });
-        } else {
-          setLiveStream(null);
+    let unsubLive: (() => void) | null = null;
+    let disposed = false;
+
+    const attachLiveListener = () => {
+      if (disposed || unsubLive) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      unsubLive = onSnapshot(
+        doc(db, 'live_streams', 'main'),
+        (snap) => {
+          if (snap.exists()) {
+            setLiveStream({
+              id: snap.id,
+              ...(snap.data() as Omit<LiveStreamConfig, 'id'>),
+            });
+          } else {
+            setLiveStream(null);
+          }
+        },
+        (err) => {
+          console.warn('Live stream listener deferred:', err);
         }
-      },
-      (err) => {
-        console.warn('Live stream listener deferred:', err);
+      );
+    };
+
+    const handleOnline = () => {
+      attachLiveListener();
+    };
+
+    attachLiveListener();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+    }
+
+    return () => {
+      disposed = true;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
       }
-    );
-    return () => unsubLive();
+      if (unsubLive) {
+        unsubLive();
+        unsubLive = null;
+      }
+    };
   }, []);
 
   const signInWithGoogleRedirect = useCallback(async () => {
