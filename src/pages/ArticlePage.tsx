@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import {
   addDoc,
   collection,
@@ -26,6 +27,10 @@ import { SafeImage } from '../components/SafeImage';
 import { SeoHead } from '../components/SeoHead';
 import { usePortal } from '../context/PortalContext';
 import { useAutoPauseOutOfView } from '../hooks/useAutoPauseOutOfView';
+import {
+  getEffectiveArticleViews,
+  recordArticleViewLocally,
+} from '../lib/articleViews';
 import {
   cacheArticlesToArchive,
   getAllLocalArchivedArticles,
@@ -139,36 +144,39 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
 
         if (!active) return;
 
+        const applyViewCountForSession = (target: Article): Article => {
+          if (target.status !== 'published') return target;
+          const viewKey = `cdp_viewed_${target.id}`;
+          if (!sessionStorage.getItem(viewKey)) {
+            sessionStorage.setItem(viewKey, '1');
+            const nextViews = recordArticleViewLocally(target.id, target.viewsCount);
+            fetch('/api/analytics/view', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ articleId: target.id, categorySlug: target.categorySlug }),
+            }).catch(() => {});
+            return { ...target, viewsCount: nextViews };
+          }
+          return {
+            ...target,
+            viewsCount: getEffectiveArticleViews(target.id, target.viewsCount),
+          };
+        };
+
         if (!art) {
           const localFallback =
             (cleanId ? await getLocalArchivedArticleById(cleanId) : null) ||
             (cleanSlug || cleanId ? await getLocalArchivedArticleBySlug(cleanSlug || cleanId) : null);
           if (!active) return;
-          setArticle(localFallback);
+          setArticle(localFallback ? applyViewCountForSession(localFallback) : null);
           setLoading(false);
           return;
         }
 
-        setArticle(art);
-        if (art.status === 'published') {
-          void cacheArticlesToArchive([art], { syncServerMirror: true });
-        }
-
-        // Increment view count once per session for verified users (and ping server analytics)
-        const viewKey = `cdp_viewed_${art.id}`;
-        if (art.status === 'published' && !sessionStorage.getItem(viewKey)) {
-          sessionStorage.setItem(viewKey, '1');
-          fetch('/api/analytics/view', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ articleId: art.id, categorySlug: art.categorySlug }),
-          }).catch(() => {});
-
-          if (user?.emailVerified) {
-            updateDoc(doc(db, 'articles', art.id), {
-              viewsCount: increment(1),
-            }).catch(() => {});
-          }
+        const displayArt = applyViewCountForSession(art);
+        setArticle(displayArt);
+        if (displayArt.status === 'published') {
+          void cacheArticlesToArchive([displayArt], { syncServerMirror: true });
         }
 
         // Load related, popular, and approved comments
@@ -240,7 +248,19 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
     return () => {
       active = false;
     };
-  }, [slug, articleId, isStaff, user]);
+  }, [slug, articleId, isStaff]);
+
+  useEffect(() => {
+    if (!article || article.status !== 'published' || !user?.emailVerified) return;
+    const fsViewKey = `cdp_fs_viewed_${article.id}`;
+    if (sessionStorage.getItem(fsViewKey)) return;
+    sessionStorage.setItem(fsViewKey, '1');
+    updateDoc(doc(db, 'articles', article.id), {
+      viewsCount: increment(1),
+    }).catch(() => {
+      // ignore analytics write errors
+    });
+  }, [article?.id, article?.status, user?.emailVerified]);
 
   const headline = article ? getArticleHeadline(article, lang) : '';
   const subheadline = article ? getArticleSubheadline(article, lang) : '';
@@ -258,6 +278,23 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
   const articlePosterMedia = useResolvedMediaSrc(
     article?.featuredImage && isSafeUrl(article.featuredImage) ? article.featuredImage : null
   );
+
+  const articleHlsSrc = articleVidSource.kind === 'hls' ? articleVidSource.src : '';
+
+  useEffect(() => {
+    if (!articleHlsSrc || !articleVideoRef.current) return;
+    const el = articleVideoRef.current;
+    if (Hls.isSupported()) {
+      const hls = new Hls({ enableWorker: true });
+      hls.loadSource(articleHlsSrc);
+      hls.attachMedia(el);
+      return () => hls.destroy();
+    }
+    if (el.canPlayType('application/vnd.apple.mpegurl')) {
+      el.src = articleHlsSrc;
+    }
+    return undefined;
+  }, [articleHlsSrc]);
 
   useEffect(() => {
     const container = articleBodyRef.current;
@@ -510,10 +547,10 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
               </div>
             </div>
 
-            {/* Featured Media (Native Video, Embed Video, or Featured Photo) */}
+            {/* Featured Media (Native/HLS Video, Embed Video, or Featured Photo) */}
             {(() => {
               const vidSource = articleVidSource;
-              if (vidSource.kind === 'native') {
+              if (vidSource.kind === 'native' || vidSource.kind === 'hls') {
                 return (
                   <figure className="mb-7">
                     <div
@@ -522,7 +559,11 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
                     >
                       <video
                         ref={articleVideoRef}
-                        src={articleVideoMedia.resolvedSrc || vidSource.src}
+                        src={
+                          vidSource.kind === 'hls'
+                            ? undefined
+                            : articleVideoMedia.resolvedSrc || vidSource.src
+                        }
                         poster={
                           isSafeUrl(article.featuredImage)
                             ? articlePosterMedia.resolvedSrc || article.featuredImage
@@ -662,12 +703,13 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
               </div>
             )}
 
-            {/* Bottom Article Social Share Bar */}
+            {/* Bottom Article Social Share Bar & View Count */}
             <ArticleShareBar
               slug={article.slug}
               articleId={article.id}
               headline={headline}
               summary={summary}
+              viewsCount={getEffectiveArticleViews(article.id, article.viewsCount)}
               variant="full"
               className="mt-8"
             />
@@ -812,6 +854,7 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
                         slug={item.slug}
                         articleId={item.id}
                         headline={getArticleHeadline(item, lang)}
+                        viewsCount={item.viewsCount ?? 0}
                         variant="minimal"
                       />
                     </li>

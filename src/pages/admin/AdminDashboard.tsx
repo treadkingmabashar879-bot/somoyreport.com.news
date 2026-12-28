@@ -34,6 +34,8 @@ import {
   Menu,
   MessageSquare,
   Plus,
+  Radio,
+  Rss,
   Search,
   Settings,
   ShieldCheck,
@@ -73,7 +75,9 @@ import { AdminOverview } from './AdminOverview';
 import { AiNewsDeskPanel } from './AiNewsDeskPanel';
 import { ArticleEditor } from './ArticleEditor';
 import { ArticleListPanel } from './ArticleListPanel';
+import { AutoDistributionPanel } from './AutoDistributionPanel';
 import { DatabaseArchivePanel } from './DatabaseArchivePanel';
+import { LiveStudioPanel } from './LiveStudioPanel';
 import { MediaLibraryPanel } from './MediaLibraryPanel';
 import { MonetizationEngagementPanel } from './MonetizationEngagementPanel';
 import { SettingsSecurityPanel } from './SettingsSecurityPanel';
@@ -82,8 +86,10 @@ import { TaxonomyAuthorsPanel } from './TaxonomyAuthorsPanel';
 
 type AdminTab =
   | 'overview'
+  | 'live_studio'
   | 'slider'
   | 'ai_desk'
+  | 'distribution'
   | 'create'
   | 'all_news'
   | 'drafts'
@@ -111,8 +117,10 @@ type AdminTab =
 
 const NAV_ITEMS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'live_studio', label: 'Live Broadcast (TV)', icon: Radio },
   { id: 'slider', label: 'Top Slider (4:3)', icon: Film },
   { id: 'ai_desk', label: 'AI News Desk (24h)', icon: Bot },
+  { id: 'distribution', label: 'Google News & Auto-Share', icon: Rss },
   { id: 'create', label: 'Create News', icon: Plus },
   { id: 'all_news', label: 'All News', icon: FileText },
   { id: 'drafts', label: 'Draft News', icon: FileEdit },
@@ -149,6 +157,7 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
     isStaff,
     isAdmin,
     settings,
+    liveStream,
     signInWithGoogle,
     signInWithGoogleRedirect,
     signOutUser,
@@ -700,6 +709,11 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
                     {pendingApprovalCount}
                   </span>
                 )}
+                {item.id === 'live_studio' && liveStream?.isLive && (
+                  <span className="px-1.5 py-0.5 text-[9px] font-bold bg-[#B91C1C] text-white rounded-full animate-pulse">
+                    LIVE
+                  </span>
+                )}
               </button>
             );
           })}
@@ -833,6 +847,14 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
             />
           )}
 
+          {activeTab === 'live_studio' && (
+            <LiveStudioPanel
+              mediaItems={mediaItems}
+              onRefresh={loadAdminData}
+              onNavigatePublic={onNavigatePublic}
+            />
+          )}
+
           {activeTab === 'slider' && (
             <SliderManagerPanel
               articles={articles}
@@ -861,6 +883,8 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
               onRefresh={loadAdminData}
             />
           )}
+
+          {activeTab === 'distribution' && <AutoDistributionPanel articles={articles} />}
 
           {activeTab === 'create' && (
             <ArticleEditor

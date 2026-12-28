@@ -13,6 +13,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -35,6 +36,7 @@ import type {
   Category,
   EditorialNotification,
   LanguageCode,
+  LiveStreamConfig,
   PortalSettings,
   PortalUser,
   TagItem,
@@ -66,6 +68,7 @@ interface PortalContextValue {
   authors: Author[];
   activeAds: Advertisement[];
   notifications: EditorialNotification[];
+  liveStream: LiveStreamConfig | null;
   dataLoading: boolean;
   signInWithGoogle: () => Promise<void>;
   signInWithGoogleRedirect: () => Promise<void>;
@@ -103,6 +106,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const [authors, setAuthors] = useState<Author[]>([]);
   const [activeAds, setActiveAds] = useState<Advertisement[]>([]);
   const [notifications, setNotifications] = useState<EditorialNotification[]>([]);
+  const [liveStream, setLiveStream] = useState<LiveStreamConfig | null>(null);
   const [dataLoading, setDataLoading] = useState(true);
 
   const setLang = useCallback((nextLang: LanguageCode) => {
@@ -303,6 +307,26 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     refreshPortalData();
   }, [refreshPortalData]);
 
+  useEffect(() => {
+    const unsubLive = onSnapshot(
+      doc(db, 'live_streams', 'main'),
+      (snap) => {
+        if (snap.exists()) {
+          setLiveStream({
+            id: snap.id,
+            ...(snap.data() as Omit<LiveStreamConfig, 'id'>),
+          });
+        } else {
+          setLiveStream(null);
+        }
+      },
+      (err) => {
+        console.warn('Live stream listener deferred:', err);
+      }
+    );
+    return () => unsubLive();
+  }, []);
+
   const signInWithGoogleRedirect = useCallback(async () => {
     if (signingInRef.current) return;
     signingInRef.current = true;
@@ -379,6 +403,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         authors,
         activeAds,
         notifications,
+        liveStream,
         dataLoading,
         signInWithGoogle,
         signInWithGoogleRedirect,

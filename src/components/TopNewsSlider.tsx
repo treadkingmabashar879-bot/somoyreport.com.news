@@ -475,6 +475,7 @@ export function TopNewsSlider({ articles, onNavigate }: TopNewsSliderProps) {
               articleId={activeSlide.id}
               headline={activeHeadline}
               summary={activeSummary}
+              viewsCount={activeSlide.viewsCount ?? 0}
               variant="minimal"
               dark
             />
@@ -717,6 +718,7 @@ export function TopNewsSlider({ articles, onNavigate }: TopNewsSliderProps) {
                     articleId={slide.id}
                     headline={slideHeadline}
                     summary={getArticleSummary(slide, lang)}
+                    viewsCount={slide.viewsCount ?? 0}
                     variant="minimal"
                   />
                   <button

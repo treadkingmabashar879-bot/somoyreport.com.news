@@ -2,10 +2,12 @@ import { isSafeUrl } from './sanitize';
 
 export type ClassifiedVideoSource =
   | { kind: 'native'; src: string }
+  | { kind: 'hls'; src: string }
   | { kind: 'embed'; src: string }
   | { kind: 'none' };
 
 const NATIVE_VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|ogv|ogg|3gp)(?:$|[?#])/i;
+const HLS_STREAM_EXT_RE = /\.m3u8(?:$|[?#])/i;
 
 export function extractYouTubeId(rawUrl?: string | null): string | null {
   if (!rawUrl || !isSafeUrl(rawUrl)) return null;
@@ -26,6 +28,8 @@ export function extractYouTubeId(rawUrl?: string | null): string | null {
       videoId = parsed.pathname.replace('/embed/', '').split('/')[0] || '';
     } else if (parsed.pathname.startsWith('/shorts/')) {
       videoId = parsed.pathname.replace('/shorts/', '').split('/')[0] || '';
+    } else if (parsed.pathname.startsWith('/live/')) {
+      videoId = parsed.pathname.replace('/live/', '').split('/')[0] || '';
     } else {
       videoId = parsed.searchParams.get('v') || '';
     }
@@ -53,6 +57,10 @@ export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSour
   if (!rawUrl || !isSafeUrl(rawUrl)) return { kind: 'none' };
   const trimmed = rawUrl.trim();
 
+  if (HLS_STREAM_EXT_RE.test(trimmed)) {
+    return { kind: 'hls', src: trimmed };
+  }
+
   // Direct uploaded files or direct MP4/WebM/MOV/M4V/OGG links
   if (NATIVE_VIDEO_EXT_RE.test(trimmed)) {
     return { kind: 'native', src: trimmed };
@@ -66,7 +74,7 @@ export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSour
     };
   }
 
-  // Convert common Vimeo share URLs into safe embed URLs
+  // Convert common Vimeo and Facebook Live/Video share URLs into safe embed URLs
   try {
     const parsed = new URL(
       trimmed,
@@ -82,6 +90,18 @@ export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSour
           src: `https://player.vimeo.com/video/${id}`,
         };
       }
+    }
+
+    if (
+      (host.includes('facebook.com') || host.includes('fb.watch')) &&
+      !parsed.pathname.includes('/plugins/video.php')
+    ) {
+      return {
+        kind: 'embed',
+        src: `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(
+          trimmed
+        )}&show_text=false&width=1280`,
+      };
     }
   } catch {
     // fall through

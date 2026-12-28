@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
 import { getAiPhotoHint, type AiDeskConfig, type AiDraftedArticle } from '../../lib/aiDesk';
+import { triggerAutoDistribution } from '../../lib/autoDistribute';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { formatPortalDate } from '../../lib/i18n';
 import { isSupportedImageFile, uploadMediaFile } from '../../lib/mediaUpload';
@@ -229,6 +230,17 @@ export function AiNewsDeskPanel({
       return;
     }
 
+    void triggerAutoDistribution({
+      id: art.id,
+      slug: art.slug,
+      headlineBn: art.headlineBn,
+      headlineEn: art.headlineEn,
+      summaryBn: art.summaryBn,
+      summaryEn: art.summaryEn,
+      featuredImage: chosenPhoto,
+      categorySlug: art.categorySlug,
+    });
+
     try {
       await setDoc(doc(db, 'activity_logs', `log_pub_${Date.now()}`), {
         actorUid: user.uid,
@@ -327,6 +339,17 @@ export function AiNewsDeskPanel({
         publishedAt: serverTimestamp(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+
+      void triggerAutoDistribution({
+        id: articleId,
+        slug: safeSlug,
+        headlineBn: draft.headlineBn,
+        headlineEn: draft.headlineEn,
+        summaryBn: draft.summaryBn,
+        summaryEn: draft.summaryEn,
+        featuredImage: chosenPhoto,
+        categorySlug: toSlug(draft.categorySlug || 'bangladesh') || 'bangladesh',
       });
     } catch (error) {
       try {

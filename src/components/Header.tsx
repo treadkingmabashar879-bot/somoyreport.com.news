@@ -49,6 +49,7 @@ export function Header({ currentPath, onNavigate }: HeaderProps) {
     setLang,
     settings,
     categories,
+    liveStream,
     signInWithGoogle,
     signInWithGoogleRedirect,
     signOutUser,
@@ -186,6 +187,24 @@ export function Header({ currentPath, onNavigate }: HeaderProps) {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            {liveStream?.isLive && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleNavClick('/');
+                  setTimeout(() => {
+                    document
+                      .getElementById('live-broadcast-section')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 150);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm bg-[#B91C1C] hover:bg-red-700 text-white text-[11px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0 transition-colors"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                <span>{lang === 'bn' ? 'সরাসরি LIVE' : 'LIVE TV'}</span>
+              </button>
+            )}
+
             {/* Social Media Links */}
             <div className="hidden md:flex items-center gap-2.5 pr-3 border-r border-slate-700">
               {isSafeUrl(settings.socialLinks?.facebook) && (

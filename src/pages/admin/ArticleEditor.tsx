@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { Archive, Eye, Image as ImageIcon, Save, Trash2, Upload, Video as VideoIcon, X } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
+import { triggerAutoDistribution } from '../../lib/autoDistribute';
 import {
   backupDeletedArticle,
   cacheArticlesToArchive,
@@ -464,6 +465,19 @@ export function ArticleEditor({
       });
     } catch {
       // non-fatal audit log error (intentionally skipped if quota tight)
+    }
+
+    if (finalStatus === 'published') {
+      void triggerAutoDistribution({
+        id: articleId,
+        slug: computedSlug,
+        headlineBn: String(payload.headlineBn || ''),
+        headlineEn: String(payload.headlineEn || ''),
+        summaryBn: String(payload.summaryBn || ''),
+        summaryEn: String(payload.summaryEn || ''),
+        featuredImage: String(payload.featuredImage || ''),
+        categorySlug: String(payload.categorySlug || ''),
+      });
     }
 
     try {
@@ -1081,7 +1095,7 @@ export function ArticleEditor({
 
               {(() => {
                 const vid = classifyVideoSource(videoUrl);
-                if (vid.kind === 'native') {
+                if (vid.kind === 'native' || vid.kind === 'hls') {
                   return (
                     <video
                       src={vid.src}

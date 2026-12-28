@@ -330,6 +330,49 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidLiveStream(data) {
+      return data.keys().hasAll(['titleBn', 'titleEn', 'mode', 'isLive', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly([
+          'titleBn', 'titleEn', 'tickerText', 'presenterName',
+          'mode', 'streamUrl', 'posterUrl', 'isLive', 'startedAt', 'updatedBy', 'updatedAt'
+        ])
+        && data.titleBn is string && data.titleBn.size() >= 1 && data.titleBn.size() <= 200
+        && data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 200
+        && (!('tickerText' in data) || (data.tickerText is string && data.tickerText.size() <= 400))
+        && (!('presenterName' in data) || (data.presenterName is string && data.presenterName.size() <= 120))
+        && data.mode in ['camera', 'stream_url', 'library_video']
+        && (!('streamUrl' in data) || (data.streamUrl is string && data.streamUrl.size() <= 1000))
+        && (!('posterUrl' in data) || (data.posterUrl is string && data.posterUrl.size() <= 1000))
+        && data.isLive is bool
+        && (!('startedAt' in data) || data.startedAt is timestamp)
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDistributionSecret(data) {
+      return data.keys().hasAll([
+          'autoIndexOnPublish', 'autoWebSubOnPublish', 'autoSocialWebhookOnPublish',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'autoIndexOnPublish', 'autoWebSubOnPublish', 'autoSocialWebhookOnPublish',
+          'indexNowKey', 'telegramBotToken', 'telegramChatId',
+          'facebookPageId', 'facebookPageAccessToken', 'webhookUrl',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.autoIndexOnPublish is bool
+        && data.autoWebSubOnPublish is bool
+        && data.autoSocialWebhookOnPublish is bool
+        && (!('indexNowKey' in data) || (data.indexNowKey is string && data.indexNowKey.size() <= 128))
+        && (!('telegramBotToken' in data) || (data.telegramBotToken is string && data.telegramBotToken.size() <= 256))
+        && (!('telegramChatId' in data) || (data.telegramChatId is string && data.telegramChatId.size() <= 128))
+        && (!('facebookPageId' in data) || (data.facebookPageId is string && data.facebookPageId.size() <= 128))
+        && (!('facebookPageAccessToken' in data) || (data.facebookPageAccessToken is string && data.facebookPageAccessToken.size() <= 512))
+        && (!('webhookUrl' in data) || (data.webhookUrl is string && data.webhookUrl.size() <= 1000))
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Match Blocks
     // -------------------------------------------------------------------------
@@ -559,6 +602,26 @@ service cloud.firestore {
       allow update: if isValidId(notificationId) && isAdmin() && isValidNotification(incoming()) &&
         incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    match /live_streams/{streamId} {
+      allow get: if isValidId(streamId);
+      allow list: if existing().isLive == true || isEditorialStaff();
+      allow create: if isValidId(streamId) && isAdmin() && isValidLiveStream(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow update: if isValidId(streamId) && isAdmin() && isValidLiveStream(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow delete: if isValidId(streamId) && isAdmin();
+    }
+
+    match /distribution_secrets/{configId} {
+      allow get: if isValidId(configId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(configId) && isSuperAdmin() && isValidDistributionSecret(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && isSuperAdmin() && isValidDistributionSecret(incoming()) &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow delete: if isValidId(configId) && isSuperAdmin();
     }
   }
 }

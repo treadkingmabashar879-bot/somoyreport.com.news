@@ -101,6 +101,7 @@ export function ArticleCard({
           articleId={article.id}
           headline={headline}
           summary={summary}
+          viewsCount={article.viewsCount ?? 0}
           variant="card"
           className="mt-2 pt-2"
         />
@@ -139,6 +140,7 @@ export function ArticleCard({
           articleId={article.id}
           headline={headline}
           summary={summary}
+          viewsCount={article.viewsCount ?? 0}
           variant="card"
           className="mt-3 pt-2.5"
         />
@@ -192,6 +194,7 @@ export function ArticleCard({
           articleId={article.id}
           headline={headline}
           summary={summary}
+          viewsCount={article.viewsCount ?? 0}
           variant="card"
           className="mt-auto"
         />
@@ -236,6 +239,7 @@ export function ArticleCard({
         articleId={article.id}
         headline={headline}
         summary={summary}
+        viewsCount={article.viewsCount ?? 0}
         variant="card"
         className="mt-auto"
       />

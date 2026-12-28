@@ -1,0 +1,802 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import {
+  Camera,
+  CheckCircle2,
+  ExternalLink,
+  Film,
+  Mic,
+  MicOff,
+  Monitor,
+  Radio,
+  RefreshCw,
+  Square,
+  Video,
+} from 'lucide-react';
+import { usePortal } from '../../context/PortalContext';
+import { auth, db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { uploadMediaFile } from '../../lib/mediaUpload';
+import { classifyVideoSource } from '../../lib/videoUtils';
+import type { LiveBroadcastMode, LiveStreamConfig, MediaItem } from '../../types/news';
+
+interface LiveStudioPanelProps {
+  mediaItems: MediaItem[];
+  onRefresh: () => Promise<void>;
+  onNavigatePublic: (path: string) => void;
+}
+
+function pickSupportedRecorderMime(): string {
+  if (typeof MediaRecorder === 'undefined') return 'video/webm';
+  const candidates = [
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9,opus',
+    'video/webm',
+    'video/mp4',
+  ];
+  for (const mime of candidates) {
+    if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return '';
+}
+
+export function LiveStudioPanel({
+  mediaItems,
+  onRefresh,
+  onNavigatePublic,
+}: LiveStudioPanelProps) {
+  const { user, isAdmin, liveStream } = usePortal();
+
+  const [mode, setMode] = useState<LiveBroadcastMode>('stream_url');
+  const [titleBn, setTitleBn] = useState('সময় রিপোর্ট সরাসরি সম্প্রচার');
+  const [titleEn, setTitleEn] = useState('SOMOY REPORT Live Broadcast');
+  const [tickerText, setTickerText] = useState('');
+  const [presenterName, setPresenterName] = useState('');
+  const [streamUrl, setStreamUrl] = useState('');
+  const [posterUrl, setPosterUrl] = useState('');
+  const [isLive, setIsLive] = useState(false);
+
+  const [saving, setSaving] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Camera / Screen Live Studio state
+  const [previewActive, setPreviewActive] = useState(false);
+  const [captureSource, setCaptureSource] = useState<'camera' | 'screen'>('camera');
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment');
+  const [micMuted, setMicMuted] = useState(false);
+  const [broadcastingCamera, setBroadcastingCamera] = useState(false);
+  const [segmentsSent, setSegmentsSent] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const activeRecorderRef = useRef<MediaRecorder | null>(null);
+  const segmentLoopActiveRef = useRef(false);
+  const loopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const videoLibrary = mediaItems.filter((m) => m.type === 'video');
+
+  useEffect(() => {
+    let active = true;
+    async function loadExisting() {
+      if (liveStream) {
+        setMode(liveStream.mode || 'stream_url');
+        setTitleBn(liveStream.titleBn || 'সময় রিপোর্ট সরাসরি সম্প্রচার');
+        setTitleEn(liveStream.titleEn || 'SOMOY REPORT Live Broadcast');
+        setTickerText(liveStream.tickerText || '');
+        setPresenterName(liveStream.presenterName || '');
+        setStreamUrl(liveStream.streamUrl || '');
+        setPosterUrl(liveStream.posterUrl || '');
+        setIsLive(Boolean(liveStream.isLive));
+        return;
+      }
+      const snap = await getDoc(doc(db, 'live_streams', 'main')).catch(() => null);
+      if (!active || !snap || !snap.exists()) return;
+      const d = snap.data() as LiveStreamConfig;
+      setMode(d.mode || 'stream_url');
+      setTitleBn(d.titleBn || 'সময় রিপোর্ট সরাসরি সম্প্রচার');
+      setTitleEn(d.titleEn || 'SOMOY REPORT Live Broadcast');
+      setTickerText(d.tickerText || '');
+      setPresenterName(d.presenterName || '');
+      setStreamUrl(d.streamUrl || '');
+      setPosterUrl(d.posterUrl || '');
+      setIsLive(Boolean(d.isLive));
+    }
+    void loadExisting();
+    return () => {
+      active = false;
+    };
+  }, [liveStream]);
+
+  useEffect(() => {
+    if (!broadcastingCamera) {
+      setElapsedSec(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [broadcastingCamera]);
+
+  const stopCameraTracks = useCallback(() => {
+    segmentLoopActiveRef.current = false;
+    if (loopTimerRef.current) {
+      clearTimeout(loopTimerRef.current);
+      loopTimerRef.current = null;
+    }
+    if (activeRecorderRef.current && activeRecorderRef.current.state !== 'inactive') {
+      try {
+        activeRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    activeRecorderRef.current = null;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (videoPreviewRef.current) {
+      videoPreviewRef.current.srcObject = null;
+    }
+    setPreviewActive(false);
+    setBroadcastingCamera(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopCameraTracks();
+    };
+  }, [stopCameraTracks]);
+
+  const persistLiveState = useCallback(
+    async (nextIsLive: boolean, overrideMode?: LiveBroadcastMode, overrideUrl?: string) => {
+      if (!user || !isAdmin) return false;
+      const effectiveMode = overrideMode || mode;
+      const effectiveUrl = (overrideUrl !== undefined ? overrideUrl : streamUrl).trim().slice(0, 1000);
+
+      if (nextIsLive && effectiveMode !== 'camera' && !effectiveUrl) {
+        setErrorMsg('লাইভ শুরু করার আগে অনুগ্রহ করে ভিডিও বা স্ট্রিম লিংক দিন।');
+        return false;
+      }
+
+      setSaving(true);
+      setErrorMsg(null);
+      try {
+        await setDoc(doc(db, 'live_streams', 'main'), {
+          titleBn: (titleBn.trim() || 'সময় রিপোর্ট সরাসরি সম্প্রচার').slice(0, 200),
+          titleEn: (titleEn.trim() || 'SOMOY REPORT Live Broadcast').slice(0, 200),
+          tickerText: tickerText.trim().slice(0, 400),
+          presenterName: presenterName.trim().slice(0, 120),
+          mode: effectiveMode,
+          streamUrl: effectiveMode === 'camera' ? '/api/live/playlist' : effectiveUrl,
+          posterUrl: posterUrl.trim().slice(0, 1000),
+          isLive: nextIsLive,
+          startedAt: serverTimestamp(),
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+        setIsLive(nextIsLive);
+        setStatusMsg(
+          nextIsLive
+            ? 'লাইভ ভিডিও এখন মূল পেইজে সরাসরি প্রচার হচ্ছে!'
+            : 'লাইভ সম্প্রচার বন্ধ করা হয়েছে।'
+        );
+        return true;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.WRITE, 'live_streams/main');
+        } catch (formatted) {
+          setErrorMsg(formatted instanceof Error ? formatted.message : 'লাইভ সেভ করতে ব্যর্থ।');
+        }
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [user, isAdmin, mode, streamUrl, titleBn, titleEn, tickerText, presenterName, posterUrl]
+  );
+
+  const startCapturePreview = async (
+    source: 'camera' | 'screen',
+    nextFacing: 'user' | 'environment' = facingMode
+  ): Promise<MediaStream | null> => {
+    setErrorMsg(null);
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+
+    try {
+      let stream: MediaStream;
+      if (source === 'screen') {
+        const display = await navigator.mediaDevices.getDisplayMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: true,
+        });
+        try {
+          const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+          mic.getAudioTracks().forEach((t) => display.addTrack(t));
+        } catch {
+          // proceed with system audio or silent screen share
+        }
+        stream = display;
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: nextFacing, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: true,
+        });
+      }
+
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = !micMuted;
+      });
+      mediaStreamRef.current = stream;
+      setCaptureSource(source);
+      setPreviewActive(true);
+
+      if (videoPreviewRef.current) {
+        videoPreviewRef.current.srcObject = stream;
+        void videoPreviewRef.current.play().catch(() => {});
+      }
+      return stream;
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `ক্যামেরা/মাইক্রোফোন চালু করা যায়নি: ${err.message}`
+          : 'ক্যামেরা বা স্ক্রিন শেয়ার করার অনুমতি পাওয়া যায়নি।'
+      );
+      return null;
+    }
+  };
+
+  const toggleMicMute = () => {
+    const nextMuted = !micMuted;
+    setMicMuted(nextMuted);
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getAudioTracks().forEach((t) => {
+        t.enabled = !nextMuted;
+      });
+    }
+  };
+
+  const uploadLiveSegment = async (blob: Blob, mimeType: string) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || blob.size < 256) return;
+    try {
+      const token = await currentUser.getIdToken();
+      const resp = await fetch('/api/live/ingest', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/octet-stream',
+          'x-mime-type': mimeType.split(';')[0] || 'video/webm',
+        },
+        body: blob,
+      });
+      if (resp.ok) {
+        setSegmentsSent((c) => c + 1);
+      }
+    } catch {
+      // keep streaming cleanly
+    }
+  };
+
+  const runSegmentLoop = useCallback((stream: MediaStream, mimeType: string) => {
+    if (!segmentLoopActiveRef.current) return;
+
+    try {
+      const options: MediaRecorderOptions = mimeType ? { mimeType } : {};
+      const recorder = new MediaRecorder(stream, options);
+      activeRecorderRef.current = recorder;
+      const parts: BlobPart[] = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          parts.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const finalType = recorder.mimeType || mimeType || 'video/webm';
+        const fullBlob = new Blob(parts, { type: finalType });
+        void uploadLiveSegment(fullBlob, finalType);
+        if (segmentLoopActiveRef.current && mediaStreamRef.current) {
+          runSegmentLoop(mediaStreamRef.current, mimeType);
+        }
+      };
+
+      recorder.start();
+      loopTimerRef.current = setTimeout(() => {
+        if (recorder.state === 'recording') {
+          recorder.stop();
+        }
+      }, 3200);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'MediaRecorder error');
+      segmentLoopActiveRef.current = false;
+      setBroadcastingCamera(false);
+    }
+  }, []);
+
+  const handleGoLiveWithCamera = async () => {
+    if (!isAdmin) return;
+    let stream = mediaStreamRef.current;
+    if (!stream) {
+      stream = await startCapturePreview(captureSource, facingMode);
+    }
+    if (!stream) return;
+
+    const mimeType = pickSupportedRecorderMime();
+    setSegmentsSent(0);
+    segmentLoopActiveRef.current = true;
+    setBroadcastingCamera(true);
+    runSegmentLoop(stream, mimeType);
+    await persistLiveState(true, 'camera', '/api/live/playlist');
+  };
+
+  const handleStopAllLive = async () => {
+    stopCameraTracks();
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (token) {
+        await fetch('/api/live/reset', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    } catch {
+      // ignore
+    }
+    await persistLiveState(false);
+  };
+
+  const handleUploadLiveVideoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingVideo(true);
+    setErrorMsg(null);
+    try {
+      const uploaded = await uploadMediaFile(file);
+      setStreamUrl(uploaded.url);
+      setStatusMsg('ভিডিও আপলোড সম্পন্ন হয়েছে! এখন "লাইভ শুরু করুন" চাপুন।');
+      await onRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ভিডিও আপলোড ব্যর্থ হয়েছে।');
+    } finally {
+      e.target.value = '';
+      setUploadingVideo(false);
+    }
+  };
+
+  const classifiedPreview = classifyVideoSource(streamUrl);
+  const formattedClock = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(
+    elapsedSec % 60
+  ).padStart(2, '0')}`;
+
+  if (!isAdmin) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-lg p-6 text-xs text-slate-600">
+        সরাসরি লাইভ প্রচার পরিচালনা করার অনুমতি শুধু অ্যাডমিন ও সম্পাদকদের রয়েছে।
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Live Status Banner */}
+      <div
+        className={`border rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+          isLive
+            ? 'bg-red-950 text-white border-red-800'
+            : 'bg-white text-[#0B1B36] border-slate-200'
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+              isLive ? 'bg-[#B91C1C] text-white animate-pulse' : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            <Radio className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold">
+                {isLive ? 'LIVE ON AIR — সরাসরি সম্প্রচার চলছে' : 'Live Broadcast Studio (সরাসরি লাইভ)'}
+              </h2>
+              {isLive && (
+                <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-red-600 text-white rounded-sm">
+                  LIVE
+                </span>
+              )}
+            </div>
+            <p className={`text-xs mt-1 ${isLive ? 'text-red-100' : 'text-slate-500'}`}>
+              এখান থেকে যেকোনো লাইভ ভিডিও, ক্যামেরা সম্প্রচার বা আপলোড করা ভিডিও চালু করলে সাথে সাথে মূল পোর্টাল পেইজে প্রচার হবে।
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigatePublic('/')}
+            className={`px-3 py-2 text-xs font-semibold rounded inline-flex items-center gap-1.5 border ${
+              isLive
+                ? 'border-white/30 text-white hover:bg-white/10'
+                : 'border-slate-300 text-[#0B1B36] hover:bg-slate-50'
+            }`}
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>পাবলিক পেইজ দেখুন</span>
+          </button>
+
+          {isLive && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleStopAllLive()}
+              className="px-4 py-2 text-xs font-bold bg-white text-red-900 rounded hover:bg-red-50 inline-flex items-center gap-1.5"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+              <span>লাইভ বন্ধ করুন</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {statusMsg && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-xs text-emerald-900 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{statusMsg}</span>
+        </div>
+      )}
+      {errorMsg && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-800">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Broadcast Metadata & Mode Selection */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              লাইভ শিরোনাম (বাংলা) *
+            </label>
+            <input
+              type="text"
+              value={titleBn}
+              onChange={(e) => setTitleBn(e.target.value)}
+              placeholder="সময় রিপোর্ট সরাসরি সম্প্রচার"
+              className="w-full px-3 py-2 border border-slate-300 rounded"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Live Title (English) *
+            </label>
+            <input
+              type="text"
+              value={titleEn}
+              onChange={(e) => setTitleEn(e.target.value)}
+              placeholder="SOMOY REPORT Live Broadcast"
+              className="w-full px-3 py-2 border border-slate-300 rounded"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              লাইভ স্ক্রলিং টিকার / ব্রেকিং বার্তা (ঐচ্ছিক)
+            </label>
+            <input
+              type="text"
+              value={tickerText}
+              onChange={(e) => setTickerText(e.target.value)}
+              placeholder="যেমন: ঢাকার রাজপথ থেকে সরাসরি সংবাদ সম্মেলন..."
+              className="w-full px-3 py-2 border border-slate-300 rounded"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              সঞ্চালক / প্রতিবেদক (ঐচ্ছিক)
+            </label>
+            <input
+              type="text"
+              value={presenterName}
+              onChange={(e) => setPresenterName(e.target.value)}
+              placeholder="যেমন: মাহমুদ রিয়াজ, সিনিয়র প্রতিবেদক"
+              className="w-full px-3 py-2 border border-slate-300 rounded"
+            />
+          </div>
+        </div>
+
+        {/* Mode Tabs */}
+        <div className="pt-2 border-t border-slate-200">
+          <div className="text-xs font-bold text-[#0B1B36] mb-2.5">
+            সম্প্রচারের মাধ্যম বেছে নিন:
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMode('stream_url')}
+              className={`p-3 rounded border text-left transition-colors ${
+                mode === 'stream_url'
+                  ? 'border-[#B91C1C] bg-red-50/60 text-[#0B1B36]'
+                  : 'border-slate-200 hover:bg-slate-50 text-slate-600'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <Video className="w-4 h-4 text-[#B91C1C]" />
+                <span>YouTube / FB / HLS লিংক</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                ইউটিউব লাইভ, ফেসবুক লাইভ বা `.m3u8` স্ট্রিম সরাসরি পেইজে প্রচার।
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMode('camera')}
+              className={`p-3 rounded border text-left transition-colors ${
+                mode === 'camera'
+                  ? 'border-[#B91C1C] bg-red-50/60 text-[#0B1B36]'
+                  : 'border-slate-200 hover:bg-slate-50 text-slate-600'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <Camera className="w-4 h-4 text-[#B91C1C]" />
+                <span>সরাসরি ক্যামেরা / স্ক্রিন লাইভ</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                মোবাইল বা ল্যাপটপের ক্যামেরা ও মাইক দিয়ে এডমিন থেকেই লাইভ করুন।
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMode('library_video')}
+              className={`p-3 rounded border text-left transition-colors ${
+                mode === 'library_video'
+                  ? 'border-[#B91C1C] bg-red-50/60 text-[#0B1B36]'
+                  : 'border-slate-200 hover:bg-slate-50 text-slate-600'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <Film className="w-4 h-4 text-[#B91C1C]" />
+                <span>আপলোড / লাইব্রেরি ভিডিও লাইভ</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                আপলোড করা ভিডিও ফাইলকে সরাসরি লাইভ সম্প্রচার হিসেবে চালান।
+              </p>
+            </button>
+          </div>
+        </div>
+
+        {/* Mode 1: Stream URL */}
+        {mode === 'stream_url' && (
+          <div className="space-y-4 pt-2">
+            <div className="text-xs">
+              <label className="block font-semibold text-slate-700 mb-1">
+                Live Video / Stream URL (YouTube Live, Facebook Live, .m3u8, MP4)
+              </label>
+              <input
+                type="url"
+                value={streamUrl}
+                onChange={(e) => setStreamUrl(e.target.value)}
+                placeholder="https://www.youtube.com/watch?v=... বা https://www.facebook.com/.../videos/... বা https://.../live.m3u8"
+                className="w-full px-3 py-2 border border-slate-300 rounded font-mono text-xs"
+              />
+            </div>
+
+            {streamUrl && classifiedPreview.kind === 'embed' && (
+              <div className="aspect-video w-full max-w-2xl bg-black rounded overflow-hidden border border-slate-200">
+                <iframe
+                  src={classifiedPreview.src}
+                  title="Live Stream Preview"
+                  allow="autoplay; encrypted-media; picture-in-picture"
+                  allowFullScreen
+                  className="w-full h-full border-0"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void persistLiveState(true, 'stream_url', streamUrl)}
+                className="px-5 py-2.5 text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white rounded inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                <Radio className="w-4 h-4" />
+                <span>{isLive ? 'লাইভ আপডেট করুন' : 'এখনই পেইজে লাইভ প্রচার করুন'}</span>
+              </button>
+              {isLive && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleStopAllLive()}
+                  className="px-4 py-2.5 text-xs font-semibold border border-slate-300 text-slate-700 rounded hover:bg-slate-50"
+                >
+                  লাইভ বন্ধ করুন
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Mode 2: Direct Camera / Screen Live Studio */}
+        {mode === 'camera' && (
+          <div className="space-y-4 pt-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void startCapturePreview('camera', facingMode)}
+                className="px-3.5 py-2 text-xs font-semibold bg-[#0B1B36] text-white rounded hover:bg-slate-800 inline-flex items-center gap-1.5"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>ক্যামেরা প্রিভিউ চালু</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void startCapturePreview('screen', facingMode)}
+                className="px-3.5 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded hover:bg-slate-50 inline-flex items-center gap-1.5"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>স্ক্রিন শেয়ার প্রিভিউ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = facingMode === 'environment' ? 'user' : 'environment';
+                  setFacingMode(next);
+                  if (previewActive && captureSource === 'camera') {
+                    void startCapturePreview('camera', next);
+                  }
+                }}
+                className="px-3 py-2 text-xs font-medium border border-slate-300 text-slate-700 rounded hover:bg-slate-50 inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{facingMode === 'environment' ? 'ফ্রন্ট ক্যামেরা' : 'ব্যাক ক্যামেরা'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleMicMute}
+                className={`px-3 py-2 text-xs font-medium border rounded inline-flex items-center gap-1.5 ${
+                  micMuted
+                    ? 'border-red-300 bg-red-50 text-red-700'
+                    : 'border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                <span>{micMuted ? 'মাইক মিউট' : 'মাইক চালু'}</span>
+              </button>
+            </div>
+
+            <div className="relative aspect-video w-full max-w-2xl bg-slate-950 rounded overflow-hidden border border-slate-800">
+              <video
+                ref={videoPreviewRef}
+                muted
+                playsInline
+                autoPlay
+                className="w-full h-full object-cover"
+              />
+              {!previewActive && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 text-xs p-4 text-center">
+                  <Camera className="w-8 h-8 mb-2 opacity-60" />
+                  <span>উপরে “ক্যামেরা প্রিভিউ চালু” চাপুন অথবা সরাসরি “লাইভ শুরু করুন” ক্লিক করুন</span>
+                </div>
+              )}
+              {broadcastingCamera && (
+                <div className="absolute top-3 left-3 flex items-center gap-2 px-2.5 py-1 bg-[#B91C1C] text-white text-[11px] font-bold rounded-sm">
+                  <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+                  <span>LIVE · {formattedClock}</span>
+                  <span className="opacity-80 font-mono">({segmentsSent} chunks)</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {!broadcastingCamera ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleGoLiveWithCamera()}
+                  className="px-5 py-2.5 text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white rounded inline-flex items-center gap-2"
+                >
+                  <Radio className="w-4 h-4" />
+                  <span>সরাসরি ক্যামেরা লাইভ শুরু করুন (GO LIVE)</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleStopAllLive()}
+                  className="px-5 py-2.5 text-xs font-bold bg-slate-900 hover:bg-black text-white rounded inline-flex items-center gap-2"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>ক্যামেরা লাইভ বন্ধ করুন</span>
+                </button>
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-500">
+              দ্রষ্টব্য: এই ট্যাবটি খোলা থাকা অবস্থায় ক্যামেরা/স্ক্রিন লাইভ চলবে। ট্যাব বন্ধ করলে বা হাজার হাজার দর্শকের বড় ইভেন্টের জন্য YouTube Live বা Facebook Live লিংক মোড ব্যবহার করা সবচেয়ে ভালো।
+            </p>
+          </div>
+        )}
+
+        {/* Mode 3: Library / Uploaded Video */}
+        {mode === 'library_video' && (
+          <div className="space-y-4 pt-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="px-4 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-[#0B1B36] border border-slate-300 rounded cursor-pointer">
+                {uploadingVideo ? 'ভিডিও আপলোড হচ্ছে...' : 'নতুন ভিডিও আপলোড করুন (MP4/WebM)'}
+                <input
+                  type="file"
+                  accept="video/*"
+                  disabled={uploadingVideo}
+                  onChange={(e) => void handleUploadLiveVideoFile(e)}
+                  className="hidden"
+                />
+              </label>
+
+              {videoLibrary.length > 0 && (
+                <select
+                  value={streamUrl}
+                  onChange={(e) => setStreamUrl(e.target.value)}
+                  className="px-3 py-2 text-xs border border-slate-300 rounded max-w-sm"
+                >
+                  <option value="">-- মিডিয়া লাইব্রেরি থেকে ভিডিও বাছাই করুন --</option>
+                  {videoLibrary.map((v) => (
+                    <option key={v.id} value={v.url}>
+                      {v.fileName}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="text-xs">
+              <label className="block font-semibold text-slate-700 mb-1">
+                নির্বাচিত ভিডিও ফাইল URL
+              </label>
+              <input
+                type="text"
+                value={streamUrl}
+                onChange={(e) => setStreamUrl(e.target.value)}
+                placeholder="/uploads/... বা যেকোনো সরাসরি MP4 ভিডিও লিংক"
+                className="w-full px-3 py-2 border border-slate-300 rounded font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={saving || !streamUrl.trim()}
+                onClick={() => void persistLiveState(true, 'library_video', streamUrl)}
+                className="px-5 py-2.5 text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white rounded inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                <Radio className="w-4 h-4" />
+                <span>এই ভিডিওটি লাইভ হিসেবে পেইজে প্রচার করুন</span>
+              </button>
+              {isLive && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleStopAllLive()}
+                  className="px-4 py-2.5 text-xs font-semibold border border-slate-300 text-slate-700 rounded hover:bg-slate-50"
+                >
+                  লাইভ বন্ধ করুন
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

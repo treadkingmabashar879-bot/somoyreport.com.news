@@ -209,6 +209,7 @@ export function EditorialFeedShowcase({
                       articleId={item.id}
                       headline={headline}
                       summary={summary}
+                      viewsCount={item.viewsCount ?? 0}
                       variant="card"
                       className="mt-2 pt-2"
                     />
@@ -273,6 +274,7 @@ export function EditorialFeedShowcase({
                       articleId={item.id}
                       headline={headline}
                       summary={summary}
+                      viewsCount={item.viewsCount ?? 0}
                       variant="card"
                       className="mt-auto"
                     />
@@ -325,6 +327,7 @@ export function EditorialFeedShowcase({
                     articleId={spotlightLead.id}
                     headline={getArticleHeadline(spotlightLead, lang)}
                     summary={getArticleSummary(spotlightLead, lang)}
+                    viewsCount={spotlightLead.viewsCount ?? 0}
                     variant="card"
                     className="border-slate-200/80"
                   />
@@ -394,6 +397,7 @@ export function EditorialFeedShowcase({
                       articleId={item.id}
                       headline={headline}
                       summary={summary}
+                      viewsCount={item.viewsCount ?? 0}
                       variant="card"
                       className="mt-auto"
                     />
@@ -453,6 +457,7 @@ export function EditorialFeedShowcase({
                       articleId={item.id}
                       headline={headline}
                       summary={summary}
+                      viewsCount={item.viewsCount ?? 0}
                       variant="card"
                       className="mt-1 pt-2"
                     />

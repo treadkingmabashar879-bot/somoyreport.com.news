@@ -283,6 +283,44 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["isActive", "createdBy", "createdAt"]
+    },
+    "LiveStream": {
+      "title": "LiveStream",
+      "description": "Live video broadcast room state controlled by admins and displayed live on the portal.",
+      "type": "object",
+      "properties": {
+        "titleBn": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "titleEn": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "tickerText": { "type": "string", "maxLength": 400 },
+        "presenterName": { "type": "string", "maxLength": 120 },
+        "mode": { "type": "string", "enum": ["camera", "stream_url", "library_video"] },
+        "streamUrl": { "type": "string", "maxLength": 1000 },
+        "posterUrl": { "type": "string", "maxLength": 1000 },
+        "isLive": { "type": "boolean" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleBn", "titleEn", "mode", "isLive", "updatedBy", "updatedAt"]
+    },
+    "DistributionSecret": {
+      "title": "DistributionSecret",
+      "description": "Admin-only auto-publish, search engine IndexNow, Telegram, Facebook Page, and webhook credentials.",
+      "type": "object",
+      "properties": {
+        "autoIndexOnPublish": { "type": "boolean" },
+        "autoWebSubOnPublish": { "type": "boolean" },
+        "autoSocialWebhookOnPublish": { "type": "boolean" },
+        "indexNowKey": { "type": "string", "maxLength": 128 },
+        "telegramBotToken": { "type": "string", "maxLength": 256 },
+        "telegramChatId": { "type": "string", "maxLength": 128 },
+        "facebookPageId": { "type": "string", "maxLength": 128 },
+        "facebookPageAccessToken": { "type": "string", "maxLength": 512 },
+        "webhookUrl": { "type": "string", "maxLength": 1000 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["autoIndexOnPublish", "autoWebSubOnPublish", "autoSocialWebhookOnPublish", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -345,6 +383,14 @@
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },
       "description": "Breaking news alert broadcasts."
+    },
+    "/live_streams/{streamId}": {
+      "schema": { "$ref": "#/entities/LiveStream" },
+      "description": "Live video broadcast room state displayed on homepage when active."
+    },
+    "/distribution_secrets/{configId}": {
+      "schema": { "$ref": "#/entities/DistributionSecret" },
+      "description": "Admin-only credentials for automatic Google/Bing indexing and social distribution."
     }
   }
 }

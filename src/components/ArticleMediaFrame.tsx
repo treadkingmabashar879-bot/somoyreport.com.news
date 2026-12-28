@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import { Camera, Film, Play } from 'lucide-react';
 import { useAutoPauseOutOfView } from '../hooks/useAutoPauseOutOfView';
 import { useResolvedMediaSrc } from '../lib/mediaBlobResolver';
@@ -66,6 +67,23 @@ export function ArticleMediaFrame({
     setHasStartedOnce(false);
   }, [article.id, article.videoUrl]);
 
+  const hlsSrc = vidSource.kind === 'hls' ? vidSource.src : '';
+
+  useEffect(() => {
+    if (!inlinePlayable || !hlsSrc || !videoRef.current) return;
+    const el = videoRef.current;
+    if (Hls.isSupported()) {
+      const hls = new Hls({ enableWorker: true });
+      hls.loadSource(hlsSrc);
+      hls.attachMedia(el);
+      return () => hls.destroy();
+    }
+    if (el.canPlayType('application/vnd.apple.mpegurl')) {
+      el.src = hlsSrc;
+    }
+    return undefined;
+  }, [inlinePlayable, hlsSrc]);
+
   const handleStartNativePlayback = (e: React.MouseEvent) => {
     e.stopPropagation();
     const el = videoRef.current;
@@ -86,8 +104,8 @@ export function ArticleMediaFrame({
     }
   };
 
-  // Inline click-to-play for native MP4/WebM/MOV videos (shows actual video scene before click, plays on click)
-  if (inlinePlayable && vidSource.kind === 'native' && !videoFailed) {
+  // Inline click-to-play for native MP4/WebM/MOV or HLS videos
+  if (inlinePlayable && (vidSource.kind === 'native' || vidSource.kind === 'hls') && !videoFailed) {
     return (
       <div
         ref={containerRef}
@@ -96,7 +114,9 @@ export function ArticleMediaFrame({
         <video
           ref={videoRef}
           src={
-            hasStartedOnce || nativePlaying
+            vidSource.kind === 'hls'
+              ? undefined
+              : hasStartedOnce || nativePlaying
               ? videoMedia.resolvedSrc
               : withVideoPreviewFrame(videoMedia.resolvedSrc)
           }

@@ -499,12 +499,250 @@ app.get('/api/archive/articles', (req, res) => {
   res.json({ articles: items, totalArchived: map.size });
 });
 
+// ---------------------------------------------------------------------------
+// Live Studio Media Relay (Browser Camera / Screen Live Broadcast Segments)
+// ---------------------------------------------------------------------------
+interface LiveMediaSegment {
+  seq: number;
+  mimeType: string;
+  createdAt: number;
+  buffer: Buffer;
+}
+
+const LIVE_TMP_DIR = '/tmp/cdp-live';
+const MAX_LIVE_SEGMENTS = 8;
+let liveStreamSeq = 0;
+let liveStreamActiveAt = 0;
+let liveStreamMime = 'video/webm';
+const liveSegments: LiveMediaSegment[] = [];
+const verifiedAdminTokenCache = new Map<string, { uid: string; email: string; expiresAt: number }>();
+
+const SERVER_BOOTSTRAPPED_ADMIN_EMAILS = new Set([
+  'treadkingmabashar879@gmail.com',
+  'mahmudreaz43@gmail.com',
+]);
+
+async function verifyFirebaseAdminFromRequest(
+  req: express.Request
+): Promise<{ ok: boolean; uid?: string; email?: string; error?: string }> {
+  const authHeader = String(req.header('authorization') || '');
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!idToken) {
+    return { ok: false, error: 'Missing Authorization Bearer token.' };
+  }
+
+  const cached = verifiedAdminTokenCache.get(idToken);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { ok: true, uid: cached.uid, email: cached.email };
+  }
+
+  try {
+    const lookupUrl = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+      firebaseConfig.apiKey
+    )}`;
+    const lookupResp = await fetch(lookupUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    });
+    if (!lookupResp.ok) {
+      return { ok: false, error: 'Invalid Firebase session token.' };
+    }
+    const lookupData = (await lookupResp.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+    };
+    const u = lookupData.users?.[0];
+    const email = (u?.email || '').trim().toLowerCase();
+    const uid = (u?.localId || '').trim();
+    if (!uid || !u?.emailVerified) {
+      return { ok: false, error: 'Verified Google account required.' };
+    }
+
+    let authorized = SERVER_BOOTSTRAPPED_ADMIN_EMAILS.has(email);
+    if (!authorized) {
+      const userDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId
+      )}/databases/${encodeURIComponent(
+        firebaseConfig.firestoreDatabaseId || '(default)'
+      )}/documents/users/${encodeURIComponent(uid)}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+      const docResp = await fetch(userDocUrl, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (docResp.ok) {
+        const userDoc = (await docResp.json()) as {
+          fields?: { role?: { stringValue?: string }; status?: { stringValue?: string } };
+        };
+        const role = userDoc.fields?.role?.stringValue || '';
+        const status = userDoc.fields?.status?.stringValue || '';
+        if (
+          status === 'active' &&
+          ['super_admin', 'editor', 'news_manager'].includes(role)
+        ) {
+          authorized = true;
+        }
+      }
+    }
+
+    if (!authorized) {
+      return { ok: false, error: 'Admin editorial role required.' };
+    }
+
+    verifiedAdminTokenCache.set(idToken, {
+      uid,
+      email,
+      expiresAt: Date.now() + 2 * 60 * 1000,
+    });
+    return { ok: true, uid, email };
+  } catch {
+    return { ok: false, error: 'Auth verification failed.' };
+  }
+}
+
+app.post(
+  '/api/live/ingest',
+  express.raw({ type: ['application/octet-stream', 'video/*', 'audio/*'], limit: '8mb' }),
+  async (req, res) => {
+    const authCheck = await verifyFirebaseAdminFromRequest(req);
+    if (!authCheck.ok) {
+      res.status(403).json({ error: authCheck.error || 'Unauthorized' });
+      return;
+    }
+
+    if (!Buffer.isBuffer(req.body) || req.body.length < 256) {
+      res.status(400).json({ error: 'Empty live segment.' });
+      return;
+    }
+
+    const mimeType = String(req.header('x-mime-type') || req.header('content-type') || 'video/webm')
+      .split(';')[0]
+      .trim() || 'video/webm';
+
+    liveStreamSeq += 1;
+    liveStreamActiveAt = Date.now();
+    liveStreamMime = mimeType;
+
+    const seg: LiveMediaSegment = {
+      seq: liveStreamSeq,
+      mimeType,
+      createdAt: liveStreamActiveAt,
+      buffer: req.body,
+    };
+    liveSegments.push(seg);
+    while (liveSegments.length > MAX_LIVE_SEGMENTS) {
+      const removed = liveSegments.shift();
+      if (removed) {
+        try {
+          fs.unlinkSync(path.join(LIVE_TMP_DIR, `seg_${removed.seq}.bin`));
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    try {
+      ensureDir(LIVE_TMP_DIR);
+      fs.writeFileSync(path.join(LIVE_TMP_DIR, `seg_${seg.seq}.bin`), req.body);
+      fs.writeFileSync(
+        path.join(LIVE_TMP_DIR, 'meta.json'),
+        JSON.stringify({ latestSeq: seg.seq, mimeType, activeAt: liveStreamActiveAt })
+      );
+    } catch {
+      // ignore fs write errors
+    }
+
+    res.json({ ok: true, seq: seg.seq, activeAt: liveStreamActiveAt });
+  }
+);
+
+app.post('/api/live/reset', async (req, res) => {
+  const authCheck = await verifyFirebaseAdminFromRequest(req);
+  if (!authCheck.ok) {
+    res.status(403).json({ error: authCheck.error || 'Unauthorized' });
+    return;
+  }
+  liveSegments.length = 0;
+  liveStreamActiveAt = 0;
+  try {
+    if (fs.existsSync(LIVE_TMP_DIR)) {
+      for (const f of fs.readdirSync(LIVE_TMP_DIR)) {
+        fs.unlinkSync(path.join(LIVE_TMP_DIR, f));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/live/playlist', (_req, res) => {
+  const isFresh = liveSegments.length > 0 && Date.now() - liveStreamActiveAt < 25000;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    active: isFresh,
+    latestSeq: liveStreamSeq,
+    mimeType: liveStreamMime,
+    segments: isFresh
+      ? liveSegments.map((s) => ({
+          seq: s.seq,
+          mimeType: s.mimeType,
+          createdAt: s.createdAt,
+          url: `/api/live/segment/${s.seq}`,
+        }))
+      : [],
+  });
+});
+
+app.get('/api/live/segment/:seq', (req, res) => {
+  const seqNum = Number(req.params.seq);
+  if (!Number.isInteger(seqNum) || seqNum <= 0) {
+    res.status(400).end();
+    return;
+  }
+  const inMem = liveSegments.find((s) => s.seq === seqNum);
+  if (inMem) {
+    res.setHeader('Content-Type', inMem.mimeType || 'video/webm');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(inMem.buffer);
+    return;
+  }
+  const diskFile = path.join(LIVE_TMP_DIR, `seg_${seqNum}.bin`);
+  if (fs.existsSync(diskFile)) {
+    res.setHeader('Content-Type', liveStreamMime || 'video/webm');
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(diskFile);
+    return;
+  }
+  res.status(404).end();
+});
+
 app.use(express.json({ limit: '256kb' }));
 
 // Lightweight session visitor counter for real server-side visit metrics
+const ARTICLE_VIEWS_CACHE_FILE = '/tmp/cdp-article-views.json';
 let todayKey = new Date().toISOString().slice(0, 10);
 let todayVisitors = 0;
 let totalViews = 0;
+const articleViewsMap: Record<string, number> = (() => {
+  try {
+    if (fs.existsSync(ARTICLE_VIEWS_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ARTICLE_VIEWS_CACHE_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return parsed as Record<string, number>;
+      }
+    }
+  } catch {
+    // ignore corrupt/unavailable cache
+  }
+  return {};
+})();
+
+function persistArticleViewsMap() {
+  try {
+    fs.writeFileSync(ARTICLE_VIEWS_CACHE_FILE, JSON.stringify(articleViewsMap), 'utf8');
+  } catch {
+    // ignore read-only fs errors
+  }
+}
 
 function resetIfNewDay() {
   const currentDay = new Date().toISOString().slice(0, 10);
@@ -650,16 +888,399 @@ app.get('/api/download-dist', (_req, res) => {
   }
 });
 
-app.post('/api/analytics/view', (_req, res) => {
+app.post('/api/analytics/view', (req, res) => {
   resetIfNewDay();
   todayVisitors += 1;
   totalViews += 1;
-  res.status(204).end();
+  const rawArticleId =
+    req.body && typeof req.body.articleId === 'string' ? req.body.articleId.trim() : '';
+  let articleViews: number | undefined;
+  if (rawArticleId && rawArticleId.length <= 120) {
+    articleViewsMap[rawArticleId] = (articleViewsMap[rawArticleId] || 0) + 1;
+    articleViews = articleViewsMap[rawArticleId];
+    persistArticleViewsMap();
+  }
+  res.json({ ok: true, articleId: rawArticleId || undefined, views: articleViews });
 });
 
 app.get('/api/analytics/summary', (_req, res) => {
   resetIfNewDay();
-  res.json({ todayKey, todayVisitors, totalViews });
+  res.json({ todayKey, todayVisitors, totalViews, trackedArticles: Object.keys(articleViewsMap).length });
+});
+
+app.get('/api/analytics/article-views', (_req, res) => {
+  res.json({ views: articleViewsMap });
+});
+
+// ---------------------------------------------------------------------------
+// Auto-Publish, Search Engine Discovery (WebSub, IndexNow) & Social Dispatch
+// ---------------------------------------------------------------------------
+const INDEXNOW_KEY_FILE = '/tmp/cdp-indexnow-key.txt';
+let cachedIndexNowKey = (process.env.INDEXNOW_KEY || '').trim();
+try {
+  if (!cachedIndexNowKey && fs.existsSync(INDEXNOW_KEY_FILE)) {
+    cachedIndexNowKey = fs.readFileSync(INDEXNOW_KEY_FILE, 'utf8').trim();
+  }
+} catch {
+  // ignore
+}
+
+interface DistributionLogEntry {
+  id: string;
+  at: string;
+  articleUrl: string;
+  headline: string;
+  results: Array<{ channel: string; ok: boolean; detail: string }>;
+}
+const distributionLogs: DistributionLogEntry[] = [];
+
+function recordDistributionLog(entry: DistributionLogEntry) {
+  distributionLogs.unshift(entry);
+  if (distributionLogs.length > 30) {
+    distributionLogs.length = 30;
+  }
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 5000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.get('/indexnow-key.txt', (_req, res) => {
+  const key = cachedIndexNowKey.trim();
+  if (!key) {
+    res.status(404).type('text/plain').send('IndexNow key not configured');
+    return;
+  }
+  res.type('text/plain').setHeader('Cache-Control', 'no-cache').send(key);
+});
+
+app.get('/api/distribution/logs', async (req, res) => {
+  const authCheck = await verifyFirebaseAdminFromRequest(req);
+  if (!authCheck.ok) {
+    res.status(403).json({ error: authCheck.error || 'Unauthorized' });
+    return;
+  }
+  res.json({ logs: distributionLogs });
+});
+
+app.post('/api/distribution/ping-search', async (req, res) => {
+  const authCheck = await verifyFirebaseAdminFromRequest(req);
+  if (!authCheck.ok) {
+    res.status(403).json({ error: authCheck.error || 'Unauthorized' });
+    return;
+  }
+
+  const baseUrl = resolveBaseUrl(req);
+  const bodyKey = typeof req.body?.indexNowKey === 'string' ? req.body.indexNowKey.trim() : '';
+  if (bodyKey) {
+    cachedIndexNowKey = bodyKey;
+    try {
+      fs.writeFileSync(INDEXNOW_KEY_FILE, bodyKey, 'utf8');
+    } catch {
+      // ignore
+    }
+  }
+
+  const results: Array<{ channel: string; ok: boolean; detail: string }> = [];
+
+  // 1. WebSub / PubSubHubbub RSS hub ping for Google Discover & Feed Aggregators
+  try {
+    const form = new URLSearchParams();
+    form.set('hub.mode', 'publish');
+    form.set('hub.url', `${baseUrl}/rss.xml`);
+    const wsResp = await fetchWithTimeout('https://pubsubhubbub.appspot.com/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+    results.push({
+      channel: 'Google WebSub / RSS Hub',
+      ok: wsResp.ok || wsResp.status === 204,
+      detail: `HTTP ${wsResp.status}`,
+    });
+  } catch (err) {
+    results.push({
+      channel: 'Google WebSub / RSS Hub',
+      ok: false,
+      detail: err instanceof Error ? err.message : 'Ping failed',
+    });
+  }
+
+  // 2. IndexNow Instant Search Engine Submission (Bing / Yandex / Naver / DuckDuckGo)
+  const effectiveKey = bodyKey || cachedIndexNowKey;
+  if (effectiveKey) {
+    try {
+      const host = new URL(baseUrl).hostname;
+      const idxResp = await fetchWithTimeout('https://api.indexnow.org/indexnow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          host,
+          key: effectiveKey,
+          keyLocation: `${baseUrl}/indexnow-key.txt`,
+          urlList: [
+            `${baseUrl}/`,
+            `${baseUrl}/rss.xml`,
+            `${baseUrl}/news-sitemap.xml`,
+            `${baseUrl}/sitemap.xml`,
+          ],
+        }),
+      });
+      results.push({
+        channel: 'IndexNow Search Ping',
+        ok: idxResp.ok || idxResp.status === 202,
+        detail: `HTTP ${idxResp.status}`,
+      });
+    } catch (err) {
+      results.push({
+        channel: 'IndexNow Search Ping',
+        ok: false,
+        detail: err instanceof Error ? err.message : 'Failed',
+      });
+    }
+  }
+
+  res.json({ ok: results.some((r) => r.ok), results });
+});
+
+app.post('/api/distribution/publish-notify', async (req, res) => {
+  const authCheck = await verifyFirebaseAdminFromRequest(req);
+  if (!authCheck.ok) {
+    res.status(403).json({ error: authCheck.error || 'Unauthorized' });
+    return;
+  }
+
+  const reqBase =
+    typeof req.body?.baseUrl === 'string' && /^https?:\/\//i.test(req.body.baseUrl)
+      ? req.body.baseUrl.replace(/\/+$/, '')
+      : resolveBaseUrl(req);
+  const article = (req.body?.article || {}) as {
+    id?: string;
+    slug?: string;
+    headlineBn?: string;
+    headlineEn?: string;
+    summaryBn?: string;
+    summaryEn?: string;
+    featuredImage?: string;
+    categorySlug?: string;
+  };
+
+  if (!article.slug) {
+    res.status(400).json({ error: 'Article slug is required.' });
+    return;
+  }
+
+  const cfg = (req.body?.config || {}) as {
+    autoIndexOnPublish?: boolean;
+    autoWebSubOnPublish?: boolean;
+    autoSocialWebhookOnPublish?: boolean;
+    indexNowKey?: string;
+    telegramBotToken?: string;
+    telegramChatId?: string;
+    facebookPageId?: string;
+    facebookPageAccessToken?: string;
+    webhookUrl?: string;
+  };
+
+  const indexNowKey = (cfg.indexNowKey || process.env.INDEXNOW_KEY || cachedIndexNowKey || '').trim();
+  if (indexNowKey && indexNowKey !== cachedIndexNowKey) {
+    cachedIndexNowKey = indexNowKey;
+    try {
+      fs.writeFileSync(INDEXNOW_KEY_FILE, indexNowKey, 'utf8');
+    } catch {
+      // ignore
+    }
+  }
+
+  const articleUrl = `${reqBase}/article/${encodeURIComponent(article.slug)}`;
+  const shareUrl = article.id ? `${reqBase}/n/${encodeURIComponent(article.id)}` : articleUrl;
+  const headline = (article.headlineBn || article.headlineEn || article.slug).trim();
+  const summary = (article.summaryBn || article.summaryEn || '').trim();
+  const imageUrl = article.featuredImage ? resolvePublicAssetUrl(article.featuredImage, reqBase) : '';
+
+  const tasks: Array<Promise<{ channel: string; ok: boolean; detail: string }>> = [];
+
+  if (cfg.autoWebSubOnPublish !== false) {
+    tasks.push(
+      (async () => {
+        try {
+          const form = new URLSearchParams();
+          form.set('hub.mode', 'publish');
+          form.set('hub.url', `${reqBase}/rss.xml`);
+          const r = await fetchWithTimeout('https://pubsubhubbub.appspot.com/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: form.toString(),
+          });
+          return {
+            channel: 'Google WebSub / RSS Hub',
+            ok: r.ok || r.status === 204,
+            detail: `HTTP ${r.status}`,
+          };
+        } catch (err) {
+          return {
+            channel: 'Google WebSub / RSS Hub',
+            ok: false,
+            detail: err instanceof Error ? err.message : 'Failed',
+          };
+        }
+      })()
+    );
+  }
+
+  if (cfg.autoIndexOnPublish !== false && indexNowKey) {
+    tasks.push(
+      (async () => {
+        try {
+          const host = new URL(reqBase).hostname;
+          const r = await fetchWithTimeout('https://api.indexnow.org/indexnow', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            body: JSON.stringify({
+              host,
+              key: indexNowKey,
+              keyLocation: `${reqBase}/indexnow-key.txt`,
+              urlList: [articleUrl, shareUrl, `${reqBase}/news-sitemap.xml`],
+            }),
+          });
+          return {
+            channel: 'IndexNow Search Engine Ping',
+            ok: r.ok || r.status === 202,
+            detail: `HTTP ${r.status}`,
+          };
+        } catch (err) {
+          return {
+            channel: 'IndexNow Search Engine Ping',
+            ok: false,
+            detail: err instanceof Error ? err.message : 'Failed',
+          };
+        }
+      })()
+    );
+  }
+
+  const tgToken = (cfg.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const tgChat = (cfg.telegramChatId || process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (cfg.autoSocialWebhookOnPublish !== false && tgToken && tgChat) {
+    tasks.push(
+      (async () => {
+        try {
+          const text = `📰 ${headline}\n\n${summary ? `${summary.slice(0, 180)}\n\n` : ''}🔗 বিস্তারিত পড়ুন: ${shareUrl}`;
+          const endpoint = imageUrl
+            ? `https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendPhoto`
+            : `https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`;
+          const payload = imageUrl
+            ? { chat_id: tgChat, photo: imageUrl, caption: text.slice(0, 1000) }
+            : { chat_id: tgChat, text: text.slice(0, 4000) };
+          const r = await fetchWithTimeout(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          return {
+            channel: 'Telegram Channel',
+            ok: r.ok,
+            detail: r.ok ? 'Auto-posted' : `HTTP ${r.status}`,
+          };
+        } catch (err) {
+          return {
+            channel: 'Telegram Channel',
+            ok: false,
+            detail: err instanceof Error ? err.message : 'Failed',
+          };
+        }
+      })()
+    );
+  }
+
+  const fbPageId = (cfg.facebookPageId || process.env.FACEBOOK_PAGE_ID || '').trim();
+  const fbToken = (cfg.facebookPageAccessToken || process.env.FACEBOOK_PAGE_ACCESS_TOKEN || '').trim();
+  if (cfg.autoSocialWebhookOnPublish !== false && fbPageId && fbToken) {
+    tasks.push(
+      (async () => {
+        try {
+          const r = await fetchWithTimeout(
+            `https://graph.facebook.com/v21.0/${encodeURIComponent(fbPageId)}/feed`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message: `${headline}${summary ? `\n\n${summary.slice(0, 220)}` : ''}`,
+                link: shareUrl,
+                access_token: fbToken,
+              }),
+            }
+          );
+          return {
+            channel: 'Facebook Page',
+            ok: r.ok,
+            detail: r.ok ? 'Auto-posted' : `HTTP ${r.status}`,
+          };
+        } catch (err) {
+          return {
+            channel: 'Facebook Page',
+            ok: false,
+            detail: err instanceof Error ? err.message : 'Failed',
+          };
+        }
+      })()
+    );
+  }
+
+  const hookUrl = (cfg.webhookUrl || process.env.AUTO_PUBLISH_WEBHOOK_URL || '').trim();
+  if (cfg.autoSocialWebhookOnPublish !== false && /^https?:\/\//i.test(hookUrl)) {
+    tasks.push(
+      (async () => {
+        try {
+          const r = await fetchWithTimeout(hookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              event: 'article.published',
+              title: headline,
+              headlineBn: article.headlineBn || '',
+              headlineEn: article.headlineEn || '',
+              summary,
+              url: articleUrl,
+              shareUrl,
+              imageUrl,
+              category: article.categorySlug || 'bangladesh',
+              rssUrl: `${reqBase}/rss.xml`,
+              publishedAt: new Date().toISOString(),
+            }),
+          });
+          return {
+            channel: 'Zapier / Make Webhook',
+            ok: r.ok,
+            detail: `HTTP ${r.status}`,
+          };
+        } catch (err) {
+          return {
+            channel: 'Zapier / Make Webhook',
+            ok: false,
+            detail: err instanceof Error ? err.message : 'Failed',
+          };
+        }
+      })()
+    );
+  }
+
+  const results = await Promise.all(tasks);
+  recordDistributionLog({
+    id: `dist_${Date.now()}`,
+    at: new Date().toISOString(),
+    articleUrl,
+    headline,
+    results,
+  });
+
+  res.json({ ok: true, results });
 });
 
 // ---------------------------------------------------------------------------
@@ -1341,16 +1962,61 @@ if (!process.env.VERCEL) {
 }
 
 
-// Helper to fetch published articles from Firestore REST API (no Admin IAM needed for public published docs)
-async function fetchPublishedArticleSlugs(): Promise<
-  Array<{ slug: string; headline: string; updatedAt: string; publishedAt: string }>
-> {
+interface FeedArticleEntry {
+  id: string;
+  slug: string;
+  headline: string;
+  headlineBn: string;
+  summary: string;
+  featuredImage: string;
+  categorySlug: string;
+  authorName: string;
+  tags: string[];
+  publishedAt: string;
+  updatedAt: string;
+}
+
+// Helper to fetch published articles from Firestore REST API + archive mirror for Sitemaps & RSS
+async function fetchPublishedArticleSlugs(): Promise<FeedArticleEntry[]> {
+  const bySlug = new Map<string, FeedArticleEntry>();
+
+  try {
+    const mirror = loadArchiveMirrorMap();
+    for (const art of mirror.values()) {
+      if (art.slug && (!art.status || art.status === 'published')) {
+        const pubMs = Number(art.publishedAtMs || art.updatedAtMs || Date.now());
+        const iso = new Date(pubMs).toISOString();
+        bySlug.set(art.slug, {
+          id: art.id || '',
+          slug: art.slug,
+          headline: art.headlineBn || art.headlineEn || art.slug,
+          headlineBn: art.headlineBn || art.headlineEn || art.slug,
+          summary: art.summaryBn || art.summaryEn || art.seoDescription || '',
+          featuredImage:
+            art.featuredImage ||
+            (Array.isArray(art.galleryImages) ? art.galleryImages[0] : '') ||
+            extractYouTubeThumbServer(art.videoUrl) ||
+            '',
+          categorySlug: art.categorySlug || 'bangladesh',
+          authorName: art.authorName || 'SOMOY REPORT Desk',
+          tags: Array.isArray(art.tags) ? art.tags.filter(Boolean) : [],
+          publishedAt: iso,
+          updatedAt: new Date(Number(art.updatedAtMs || pubMs)).toISOString(),
+        });
+      }
+    }
+  } catch {
+    // ignore archive mirror read failure
+  }
+
   try {
     const projectId = firebaseConfig.projectId;
     const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
       projectId
-    )}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+    )}/databases/${encodeURIComponent(dbId)}/documents:runQuery?key=${encodeURIComponent(
+      firebaseConfig.apiKey
+    )}`;
 
     const body = {
       structuredQuery: {
@@ -1366,34 +2032,70 @@ async function fetchPublishedArticleSlugs(): Promise<
       },
     };
 
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      4500
+    );
 
-    if (!resp.ok) return [];
-    const rows = (await resp.json()) as Array<{
-      document?: {
-        fields?: Record<string, { stringValue?: string; timestampValue?: string }>;
-        updateTime?: string;
-      };
-    }>;
+    if (resp.ok) {
+      const rows = (await resp.json()) as Array<{
+        document?: {
+          name?: string;
+          fields?: Record<
+            string,
+            {
+              stringValue?: string;
+              timestampValue?: string;
+              arrayValue?: { values?: Array<{ stringValue?: string }> };
+            }
+          >;
+          updateTime?: string;
+        };
+      }>;
 
-    return rows
-      .filter((r) => r.document?.fields?.slug?.stringValue)
-      .map((r) => {
-        const f = r.document!.fields!;
-        return {
-          slug: f.slug.stringValue!,
-          headline: f.headlineEn?.stringValue || f.headlineBn?.stringValue || f.slug.stringValue!,
+      for (const r of rows) {
+        const f = r.document?.fields;
+        const slugVal = f?.slug?.stringValue;
+        if (!f || !slugVal) continue;
+        const docId = r.document?.name ? r.document.name.split('/').pop() || '' : '';
+        const gallery = (f.galleryImages?.arrayValue?.values || [])
+          .map((v) => v.stringValue || '')
+          .filter(Boolean);
+        const tags = (f.tags?.arrayValue?.values || [])
+          .map((v) => v.stringValue || '')
+          .filter(Boolean);
+
+        bySlug.set(slugVal, {
+          id: docId,
+          slug: slugVal,
+          headline: f.headlineBn?.stringValue || f.headlineEn?.stringValue || slugVal,
+          headlineBn: f.headlineBn?.stringValue || f.headlineEn?.stringValue || slugVal,
+          summary: f.summaryBn?.stringValue || f.summaryEn?.stringValue || f.seoDescription?.stringValue || '',
+          featuredImage:
+            f.featuredImage?.stringValue ||
+            gallery[0] ||
+            extractYouTubeThumbServer(f.videoUrl?.stringValue) ||
+            '',
+          categorySlug: f.categorySlug?.stringValue || 'bangladesh',
+          authorName: f.authorName?.stringValue || 'SOMOY REPORT Desk',
+          tags,
           publishedAt: f.publishedAt?.timestampValue || new Date().toISOString(),
           updatedAt: r.document?.updateTime || new Date().toISOString(),
-        };
-      });
+        });
+      }
+    }
   } catch {
-    return [];
+    // keep mirror items
   }
+
+  return Array.from(bySlug.values()).sort(
+    (a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)
+  );
 }
 
 function escapeXml(str: string): string {
@@ -1802,6 +2504,7 @@ app.get('/robots.txt', (req, res) => {
       'Disallow: /unsubscribe',
       `Sitemap: ${baseUrl}/sitemap.xml`,
       `Sitemap: ${baseUrl}/news-sitemap.xml`,
+      `# RSS Feed: ${baseUrl}/rss.xml`,
     ].join('\n')
   );
 });
@@ -1809,30 +2512,51 @@ app.get('/robots.txt', (req, res) => {
 app.get('/sitemap.xml', async (req, res) => {
   const baseUrl = resolveBaseUrl(req);
   const articles = await fetchPublishedArticleSlugs();
-  const staticUrls = ['/', '/search', '/page/about', '/page/contact', '/page/editorial-policy'];
+  const staticUrls = [
+    '/',
+    '/category/latest',
+    '/category/bangladesh',
+    '/category/politics',
+    '/category/international',
+    '/category/economy',
+    '/category/sports',
+    '/category/technology',
+    '/category/entertainment',
+    '/search',
+    '/page/about',
+    '/page/contact',
+    '/page/editorial-policy',
+  ];
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
 ${staticUrls
   .map(
     (u) => `  <url>
     <loc>${escapeXml(baseUrl + u)}</loc>
-    <changefreq>daily</changefreq>
+    <changefreq>${u === '/' || u.startsWith('/category/') ? 'hourly' : 'daily'}</changefreq>
   </url>`
   )
   .join('\n')}
 ${articles
-  .map(
-    (a) => `  <url>
+  .map((a) => {
+    const imgUrl = resolvePublicAssetUrl(a.featuredImage, baseUrl);
+    return `  <url>
     <loc>${escapeXml(`${baseUrl}/article/${a.slug}`)}</loc>
     <lastmod>${escapeXml(a.updatedAt)}</lastmod>
     <changefreq>hourly</changefreq>
-  </url>`
-  )
+    <image:image>
+      <image:loc>${escapeXml(imgUrl)}</image:loc>
+      <image:title>${escapeXml(a.headline)}</image:title>
+    </image:image>
+  </url>`;
+  })
   .join('\n')}
 </urlset>`;
 
-  res.type('application/xml').send(xml);
+  res.setHeader('Cache-Control', 'public, max-age=120');
+  res.type('application/xml; charset=utf-8').send(xml);
 });
 
 app.get('/news-sitemap.xml', async (req, res) => {
@@ -1841,10 +2565,13 @@ app.get('/news-sitemap.xml', async (req, res) => {
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
+        xmlns:news="http://www.google.com/schemas/sitemap-news/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
 ${articles
-  .map(
-    (a) => `  <url>
+  .map((a) => {
+    const imgUrl = resolvePublicAssetUrl(a.featuredImage, baseUrl);
+    const kw = a.tags.length > 0 ? `\n      <news:keywords>${escapeXml(a.tags.slice(0, 8).join(', '))}</news:keywords>` : '';
+    return `  <url>
     <loc>${escapeXml(`${baseUrl}/article/${a.slug}`)}</loc>
     <news:news>
       <news:publication>
@@ -1852,14 +2579,63 @@ ${articles
         <news:language>bn</news:language>
       </news:publication>
       <news:publication_date>${escapeXml(a.publishedAt)}</news:publication_date>
-      <news:title>${escapeXml(a.headline)}</news:title>
+      <news:title>${escapeXml(a.headline)}</news:title>${kw}
     </news:news>
-  </url>`
-  )
+    <image:image>
+      <image:loc>${escapeXml(imgUrl)}</image:loc>
+      <image:title>${escapeXml(a.headline)}</image:title>
+    </image:image>
+  </url>`;
+  })
   .join('\n')}
 </urlset>`;
 
-  res.type('application/xml').send(xml);
+  res.setHeader('Cache-Control', 'public, max-age=60');
+  res.type('application/xml; charset=utf-8').send(xml);
+});
+
+app.get(['/rss.xml', '/feed.xml'], async (req, res) => {
+  const baseUrl = resolveBaseUrl(req);
+  const articles = (await fetchPublishedArticleSlugs()).slice(0, 60);
+  const lastBuild = articles[0]?.publishedAt ? new Date(articles[0].publishedAt).toUTCString() : new Date().toUTCString();
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+     xmlns:atom="http://www.w3.org/2005/Atom"
+     xmlns:dc="http://purl.org/dc/elements/1.1/"
+     xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>SOMOY REPORT – সময় রিপোর্ট</title>
+    <link>${escapeXml(baseUrl)}/</link>
+    <description>Independent international news portal delivering verified reporting from Bangladesh and around the world in Bengali and English.</description>
+    <language>bn</language>
+    <lastBuildDate>${escapeXml(lastBuild)}</lastBuildDate>
+    <atom:link href="${escapeXml(baseUrl)}/rss.xml" rel="self" type="application/rss+xml" />
+    <atom:link href="https://pubsubhubbub.appspot.com/" rel="hub" />
+${articles
+  .map((a) => {
+    const link = `${baseUrl}/article/${encodeURIComponent(a.slug)}`;
+    const imgUrl = resolvePublicAssetUrl(a.featuredImage, baseUrl);
+    const imgMime = inferOgImageMime(imgUrl);
+    const pubDate = new Date(a.publishedAt).toUTCString();
+    return `    <item>
+      <title>${escapeXml(a.headline)}</title>
+      <link>${escapeXml(link)}</link>
+      <guid isPermaLink="true">${escapeXml(link)}</guid>
+      <pubDate>${escapeXml(pubDate)}</pubDate>
+      <category>${escapeXml(a.categorySlug)}</category>
+      <dc:creator>${escapeXml(a.authorName)}</dc:creator>
+      <description>${escapeXml(a.summary || a.headline)}</description>
+      <media:content url="${escapeXml(imgUrl)}" medium="image" type="${escapeXml(imgMime)}" width="1200" height="630" />
+      <enclosure url="${escapeXml(imgUrl)}" length="0" type="${escapeXml(imgMime)}" />
+    </item>`;
+  })
+  .join('\n')}
+  </channel>
+</rss>`;
+
+  res.setHeader('Cache-Control', 'public, max-age=60');
+  res.type('application/rss+xml; charset=utf-8').send(xml);
 });
 
 function isHtmlPageRequest(req: express.Request): boolean {

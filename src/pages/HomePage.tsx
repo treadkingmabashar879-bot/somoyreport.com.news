@@ -7,6 +7,7 @@ import { ArticleMediaFrame } from '../components/ArticleMediaFrame';
 import { ArticleShareBar } from '../components/ArticleShareBar';
 import { BreakingTicker } from '../components/BreakingTicker';
 import { EditorialFeedShowcase } from '../components/EditorialFeedShowcase';
+import { LiveBroadcastBanner } from '../components/LiveBroadcastBanner';
 import { NewsletterBox } from '../components/NewsletterBox';
 import { SafeImage } from '../components/SafeImage';
 import { SeoHead } from '../components/SeoHead';
@@ -28,7 +29,7 @@ interface HomePageProps {
 }
 
 export function HomePage({ onNavigate }: HomePageProps) {
-  const { lang, settings, categories, tags } = usePortal();
+  const { lang, settings, categories, tags, liveStream } = usePortal();
   const t = UI_COPY[lang];
   const [articles, setArticles] = useState<Article[]>([]);
   const [loading, setLoading] = useState(true);
@@ -221,6 +222,8 @@ export function HomePage({ onNavigate }: HomePageProps) {
       )}
 
       <main className="max-w-[1320px] mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-10 sm:space-y-12">
+        {liveStream?.isLive && <LiveBroadcastBanner stream={liveStream} lang={lang} />}
+
         {!loading && !errorMsg && sliderPool.length > 0 && (
           <TopNewsSlider articles={sliderPool} onNavigate={onNavigate} />
         )}
@@ -340,6 +343,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
                         articleId={heroArticle.id}
                         headline={heroHeadline}
                         summary={heroSummary}
+                        viewsCount={heroArticle.viewsCount ?? 0}
                         variant="card"
                         className="mb-4 mt-1"
                       />
@@ -403,6 +407,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
                               slug={item.slug}
                               articleId={item.id}
                               headline={getArticleHeadline(item, lang)}
+                              viewsCount={item.viewsCount ?? 0}
                               variant="minimal"
                             />
                           </li>
@@ -640,6 +645,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
                             articleId={item.id}
                             headline={getArticleHeadline(item, lang)}
                             summary={videoSummary}
+                            viewsCount={item.viewsCount ?? 0}
                             variant="card"
                             dark
                             className="mt-auto"
@@ -701,6 +707,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
                             articleId={item.id}
                             headline={galleryHeadline}
                             summary={gallerySummary}
+                            viewsCount={item.viewsCount ?? 0}
                             variant="card"
                             className="mt-auto"
                           />
@@ -733,7 +740,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
                                 {getArticleHeadline(item, lang)}
                               </h3>
                               <span className="text-xs text-slate-500 tabular-nums">
-                                {item.viewsCount || 0} {lang === 'bn' ? 'বার পঠিত' : 'reads'}
+                                {formatRelativeTime(item.publishedAt || item.createdAt, lang)}
                               </span>
                             </div>
                           </button>
@@ -741,6 +748,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
                             slug={item.slug}
                             articleId={item.id}
                             headline={getArticleHeadline(item, lang)}
+                            viewsCount={item.viewsCount ?? 0}
                             variant="card"
                             className="mt-1 pt-2"
                           />

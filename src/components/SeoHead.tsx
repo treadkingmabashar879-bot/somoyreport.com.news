@@ -58,7 +58,13 @@ export function SeoHead({
     document.title = finalTitle;
     upsertMeta('name', 'description', finalDesc);
     if (keywords) upsertMeta('name', 'keywords', keywords);
-    upsertMeta('name', 'robots', noIndex ? 'noindex, nofollow' : 'index, follow');
+    upsertMeta(
+      'name',
+      'robots',
+      noIndex
+        ? 'noindex, nofollow'
+        : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+    );
 
     upsertMeta('property', 'og:title', finalTitle);
     upsertMeta('property', 'og:description', finalDesc);

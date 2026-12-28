@@ -542,6 +542,7 @@ export function SearchPage({ initialQuery, initialTag, onNavigate }: SearchPageP
                         articleId={item.id}
                         headline={itemHeadline}
                         summary={itemSummary}
+                        viewsCount={item.viewsCount ?? 0}
                         variant="card"
                         className="mt-1 pt-2"
                       />

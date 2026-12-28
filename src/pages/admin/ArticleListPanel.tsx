@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { Archive, Edit3, ExternalLink, Plus, Search, Trash2 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
+import { triggerAutoDistribution } from '../../lib/autoDistribute';
 import { backupDeletedArticle } from '../../lib/evergreenArchive';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { formatPortalDate } from '../../lib/i18n';
@@ -56,6 +57,18 @@ export function ArticleListPanel({
         publishedAt: nextStatus === 'published' ? art.publishedAt || serverTimestamp() : art.publishedAt,
         updatedAt: serverTimestamp(),
       });
+      if (nextStatus === 'published') {
+        void triggerAutoDistribution({
+          id: art.id,
+          slug: art.slug,
+          headlineBn: art.headlineBn,
+          headlineEn: art.headlineEn,
+          summaryBn: art.summaryBn,
+          summaryEn: art.summaryEn,
+          featuredImage: art.featuredImage,
+          categorySlug: art.categorySlug,
+        });
+      }
       await onRefresh();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `articles/${art.id}`);

@@ -294,3 +294,36 @@ export interface EditorialNotification {
   createdBy: string;
   createdAt?: Timestamp | Date;
 }
+
+export type LiveBroadcastMode = 'camera' | 'stream_url' | 'library_video';
+
+export interface LiveStreamConfig {
+  id: string;
+  titleBn: string;
+  titleEn: string;
+  tickerText?: string;
+  presenterName?: string;
+  mode: LiveBroadcastMode;
+  streamUrl?: string;
+  posterUrl?: string;
+  isLive: boolean;
+  startedAt?: Timestamp | Date;
+  updatedBy: string;
+  updatedAt?: Timestamp | Date;
+}
+
+export interface DistributionConfig {
+  id: string;
+  autoIndexOnPublish: boolean;
+  autoWebSubOnPublish: boolean;
+  autoSocialWebhookOnPublish: boolean;
+  indexNowKey?: string;
+  telegramBotToken?: string;
+  telegramChatId?: string;
+  facebookPageId?: string;
+  facebookPageAccessToken?: string;
+  webhookUrl?: string;
+  updatedBy: string;
+  updatedAt?: Timestamp | Date;
+}
+

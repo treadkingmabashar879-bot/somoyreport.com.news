@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Mail, Share2 } from 'lucide-react';
+import { Check, Copy, Eye, Mail, Share2 } from 'lucide-react';
 import { usePortal } from '../context/PortalContext';
+import { formatArticleViews, getEffectiveArticleViews } from '../lib/articleViews';
 import { buildArticleShareUrl } from '../lib/publicUrl';
 
 export { buildArticleShareUrl };
@@ -10,6 +11,7 @@ export interface ArticleShareBarProps {
   articleId?: string;
   headline: string;
   summary?: string;
+  viewsCount?: number;
   variant?: 'card' | 'minimal' | 'full' | 'inline';
   dark?: boolean;
   className?: string;
@@ -88,6 +90,7 @@ export function ArticleShareBar({
   articleId,
   headline,
   summary,
+  viewsCount,
   variant = 'card',
   dark = false,
   className = '',
@@ -96,6 +99,8 @@ export function ArticleShareBar({
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const resolvedViews =
+    typeof viewsCount === 'number' ? getEffectiveArticleViews(articleId, viewsCount) : undefined;
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -219,8 +224,22 @@ export function ArticleShareBar({
       <div
         ref={menuRef}
         onClick={stop}
-        className={`relative inline-flex items-center no-print ${className}`}
+        className={`relative inline-flex items-center gap-1.5 no-print ${className}`}
       >
+        {resolvedViews !== undefined && (
+          <span
+            title={formatArticleViews(resolvedViews, lang, 'full')}
+            aria-label={formatArticleViews(resolvedViews, lang, 'full')}
+            className={`inline-flex items-center gap-1 text-[11px] font-medium tabular-nums whitespace-nowrap shrink-0 ${
+              dark
+                ? 'px-2.5 h-9 sm:h-10 rounded-full bg-black/60 text-slate-100'
+                : 'text-slate-500'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span>{formatArticleViews(resolvedViews, lang, 'number')}</span>
+          </span>
+        )}
         <button
           type="button"
           onClick={(e) => {
@@ -364,9 +383,20 @@ export function ArticleShareBar({
         onClick={stop}
         className={`no-print py-4 px-4 sm:px-5 bg-[#F8FAFC] border border-slate-200 rounded-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${className}`}
       >
-        <div className="flex items-center gap-2 text-sm font-semibold text-[#0B1B36]">
-          <Share2 className="w-4 h-4 text-[#B91C1C] shrink-0" />
-          <span>{lang === 'bn' ? 'এই সংবাদটি শেয়ার করুন' : 'Share this story'}</span>
+        <div className="flex flex-wrap items-center gap-2.5 text-sm font-semibold text-[#0B1B36]">
+          <span className="inline-flex items-center gap-2">
+            <Share2 className="w-4 h-4 text-[#B91C1C] shrink-0" />
+            <span>{lang === 'bn' ? 'এই সংবাদটি শেয়ার করুন' : 'Share this story'}</span>
+          </span>
+          {resolvedViews !== undefined && (
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white border border-slate-200 rounded-sm text-xs font-semibold text-slate-700 tabular-nums"
+              aria-label={formatArticleViews(resolvedViews, lang, 'full')}
+            >
+              <Eye className="w-3.5 h-3.5 text-[#B91C1C] shrink-0" />
+              <span>{formatArticleViews(resolvedViews, lang, 'full')}</span>
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -426,33 +456,53 @@ export function ArticleShareBar({
     );
   }
 
-  // Default 'card' footer row: clean single-line social share strip under every news card
+  // Default 'card' footer row: clean single-line social share strip + view count under every news card
   return (
     <div
       onClick={stop}
-      className={`no-print pt-2.5 mt-3 border-t flex items-center justify-between gap-2 ${
+      className={`no-print pt-2.5 mt-3 border-t flex items-center justify-between gap-1.5 sm:gap-2 ${
         dark ? 'border-slate-700/70 text-slate-300' : 'border-slate-100 text-slate-500'
       } ${className}`}
     >
-      <button
-        type="button"
-        onClick={canNativeShare ? handleNativeShare : handleCopy}
-        aria-label={lang === 'bn' ? `শেয়ার করুন: ${headline}` : `Share: ${headline}`}
-        className={`inline-flex items-center gap-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-          dark ? 'text-slate-300 hover:text-amber-300' : 'text-slate-500 hover:text-[#B91C1C]'
-        }`}
-      >
-        <Share2 className="w-3.5 h-3.5 shrink-0" />
-        <span>
-          {copied
-            ? lang === 'bn'
-              ? 'কপি হয়েছে'
-              : 'Copied'
-            : lang === 'bn'
-            ? 'শেয়ার'
-            : 'Share'}
-        </span>
-      </button>
+      <div className="flex items-center gap-2 min-w-0">
+        <button
+          type="button"
+          onClick={canNativeShare ? handleNativeShare : handleCopy}
+          aria-label={lang === 'bn' ? `শেয়ার করুন: ${headline}` : `Share: ${headline}`}
+          className={`inline-flex items-center gap-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            dark ? 'text-slate-300 hover:text-amber-300' : 'text-slate-500 hover:text-[#B91C1C]'
+          }`}
+        >
+          <Share2 className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {copied
+              ? lang === 'bn'
+                ? 'কপি হয়েছে'
+                : 'Copied'
+              : lang === 'bn'
+              ? 'শেয়ার'
+              : 'Share'}
+          </span>
+        </button>
+
+        {resolvedViews !== undefined && (
+          <>
+            <span aria-hidden="true" className={dark ? 'text-slate-600' : 'text-slate-300'}>
+              ·
+            </span>
+            <span
+              title={formatArticleViews(resolvedViews, lang, 'full')}
+              aria-label={formatArticleViews(resolvedViews, lang, 'full')}
+              className={`inline-flex items-center gap-1 text-[11px] font-medium tabular-nums whitespace-nowrap shrink-0 ${
+                dark ? 'text-slate-300' : 'text-slate-500'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>{formatArticleViews(resolvedViews, lang, 'compact')}</span>
+            </span>
+          </>
+        )}
+      </div>
 
       <div className="flex items-center gap-0.5 shrink-0">
         {networks.map((net) => (
@@ -464,7 +514,7 @@ export function ArticleShareBar({
             onClick={stop}
             aria-label={`${lang === 'bn' ? 'শেয়ার:' : 'Share on'} ${net.name}`}
             title={lang === 'bn' ? `${net.labelBn}-এ শেয়ার করুন` : `Share on ${net.name}`}
-            className={`w-7 h-7 rounded-sm inline-flex items-center justify-center transition-colors ${net.hoverClass}`}
+            className={`w-6 h-6 sm:w-7 sm:h-7 rounded-sm inline-flex items-center justify-center transition-colors ${net.hoverClass}`}
           >
             {net.icon}
           </a>
@@ -474,7 +524,7 @@ export function ArticleShareBar({
           onClick={handleCopy}
           aria-label={lang === 'bn' ? 'সংবাদের লিংক কপি করুন' : 'Copy article link'}
           title={lang === 'bn' ? 'লিংক কপি করুন' : 'Copy link'}
-          className={`w-7 h-7 rounded-sm inline-flex items-center justify-center transition-colors ${
+          className={`w-6 h-6 sm:w-7 sm:h-7 rounded-sm inline-flex items-center justify-center transition-colors ${
             dark
               ? 'hover:text-amber-300 hover:bg-white/10'
               : 'hover:text-[#B91C1C] hover:bg-slate-100'
