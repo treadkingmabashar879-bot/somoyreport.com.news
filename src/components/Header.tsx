@@ -307,14 +307,15 @@ export function Header({ currentPath, onNavigate }: HeaderProps) {
                 >
                   Firebase Authorized Domains
                 </a>
-              ) : authError.isIframeBlocked && typeof window !== 'undefined' ? (
+              ) : (authError.isIframeBlocked || authError.isPwaAuthBlocked || authError.isThirdPartyCookieBlocked) &&
+                typeof window !== 'undefined' ? (
                 <a
                   href={window.location.href}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="font-semibold underline"
                 >
-                  নতুন ট্যাবে খুলুন (Open in New Tab)
+                  Chrome / নতুন ট্যাবে খুলুন (Open in Browser)
                 </a>
               ) : !authError.isInAppBrowser ? (
                 <button

@@ -9,6 +9,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   ArrowDown,
@@ -73,7 +74,7 @@ export function SettingsSecurityPanel({
   activityLogs,
   onRefresh,
 }: SettingsSecurityPanelProps) {
-  const { user, settings, isSuperAdmin, refreshPortalData } = usePortal();
+  const { user, settings, isSuperAdmin, firstPartyAuthStatus, refreshPortalData } = usePortal();
 
   const [form, setForm] = useState<PortalSettings>(settings);
   const [selectedLegalKey, setSelectedLegalKey] = useState<LegalPageKey>('about');
@@ -254,6 +255,21 @@ export function SettingsSecurityPanel({
             status: 'active',
             updatedAt: serverTimestamp(),
           });
+        } else {
+          const emailMatchSnap = await getDocs(
+            query(collection(db, 'users'), where('email', '==', clean), limit(5))
+          ).catch(() => null);
+          if (emailMatchSnap && !emailMatchSnap.empty) {
+            await Promise.all(
+              emailMatchSnap.docs.map((d) =>
+                updateDoc(d.ref, {
+                  role: inviteRole,
+                  status: 'active',
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+          }
         }
 
         setInviteEmail('');
@@ -296,6 +312,25 @@ export function SettingsSecurityPanel({
             এই ইমেইলগুলো Google দিয়ে লগইন করা মাত্রই স্বয়ংক্রিয়ভাবে Super Admin অ্যাক্সেস পাবে। অন্য কোনো জিমেইলকে এডমিন অ্যাক্সেস দিতে নিচের ফর্ম থেকে যোগ করুন।
           </p>
         </div>
+
+        {!firstPartyAuthStatus.firstPartyReady &&
+          firstPartyAuthStatus.redirectUri &&
+          typeof window !== 'undefined' &&
+          !window.location.hostname.endsWith('.run.app') &&
+          window.location.hostname !== 'localhost' && (
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-950 space-y-1.5">
+              <div className="font-bold">
+                PWA ও মোবাইল ব্রাউজারে দ্রুত Google লগইনের জন্য (First-Party OAuth Setup):
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                Google Cloud Console → APIs &amp; Services → Credentials → OAuth 2.0 Client-এর{' '}
+                <strong>Authorized redirect URIs</strong>-এ নিচের লিংকটি যুক্ত করলে Chrome/Safari/PWA সব জায়গায় Redirect ও Popup লগইন নির্বিঘ্নে কাজ করবে:
+              </p>
+              <code className="block px-2.5 py-1.5 bg-white border border-amber-300 rounded font-mono text-[11px] select-all break-all">
+                {firstPartyAuthStatus.redirectUri}
+              </code>
+            </div>
+          )}
 
         {isSuperAdmin && (
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-3">

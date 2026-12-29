@@ -587,16 +587,17 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
                   Open Firebase Console → Authorized Domains
                 </a>
               )}
-              {authError.isIframeBlocked && typeof window !== 'undefined' && (
-                <a
-                  href={window.location.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-block font-semibold underline text-red-900"
-                >
-                  নতুন ট্যাবে খুলুন (Open in New Tab) →
-                </a>
-              )}
+              {(authError.isIframeBlocked || authError.isPwaAuthBlocked || authError.isThirdPartyCookieBlocked) &&
+                typeof window !== 'undefined' && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-block font-semibold underline text-red-900"
+                  >
+                    Chrome / নতুন ট্যাবে খুলুন (Open in Browser) →
+                  </a>
+                )}
             </div>
           )}
 

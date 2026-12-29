@@ -66,14 +66,15 @@ export default defineConfig(() => {
           navigateFallback: null,
           globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**', '**/*.html', '**/version.json'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/__\//, /^\/version\.json$/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/__\//, /^\/version\.json$/, /^\/admin/],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           runtimeCaching: [
             {
               urlPattern: ({url}) =>
                 url.pathname === '/version.json' ||
                 url.pathname.startsWith('/api/') ||
-                url.pathname.startsWith('/__/'),
+                url.pathname.startsWith('/__/') ||
+                url.pathname.startsWith('/admin'),
               handler: 'NetworkOnly',
             },
             {
@@ -82,11 +83,12 @@ export default defineConfig(() => {
                 !url.pathname.startsWith('/__/') &&
                 !url.pathname.startsWith('/api/') &&
                 !url.pathname.startsWith('/uploads/') &&
+                !url.pathname.startsWith('/admin') &&
                 url.pathname !== '/version.json',
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'pages-cache',
-                networkTimeoutSeconds: 2,
+                networkTimeoutSeconds: 8,
                 expiration: {
                   maxEntries: 25,
                   maxAgeSeconds: 60 * 60 * 24,

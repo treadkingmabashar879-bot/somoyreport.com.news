@@ -44,6 +44,7 @@ interface FirebaseAppletConfig {
   firestoreDatabaseId?: string;
   storageBucket?: string;
   messagingSenderId?: string;
+  oAuthClientId?: string;
 }
 
 const FALLBACK_FIREBASE_CONFIG: FirebaseAppletConfig = {
@@ -54,6 +55,7 @@ const FALLBACK_FIREBASE_CONFIG: FirebaseAppletConfig = {
   firestoreDatabaseId: 'ai-studio-bab891f4-125f-44b0-b21a-36d56f59a92f',
   storageBucket: 'gen-lang-client-0628912980.firebasestorage.app',
   messagingSenderId: '909858042447',
+  oAuthClientId: '909858042447-ju34k3hsh2aeskbpp6a2thuojv0mm38d.apps.googleusercontent.com',
 };
 
 const firebaseConfig: FirebaseAppletConfig = (() => {
@@ -767,6 +769,124 @@ function resetIfNewDay() {
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'somoy-report', domain: 'www.somoyreport.com' });
+});
+
+app.get('/__/firebase/init.json', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.json({
+    projectId: firebaseConfig.projectId,
+    appId: firebaseConfig.appId,
+    apiKey: firebaseConfig.apiKey,
+    authDomain: firebaseConfig.authDomain,
+    storageBucket: firebaseConfig.storageBucket,
+    messagingSenderId: firebaseConfig.messagingSenderId,
+  });
+});
+
+app.all('/__/auth/*', async (req, res) => {
+  try {
+    const upstreamUrl = `https://${firebaseConfig.authDomain}${req.originalUrl}`;
+    const headers: Record<string, string> = {};
+    const ct = req.header('content-type');
+    if (ct) headers['content-type'] = ct;
+    const ua = req.header('user-agent');
+    if (ua) headers['user-agent'] = ua;
+    const upstream = await fetch(upstreamUrl, {
+      method: req.method,
+      headers,
+      redirect: 'manual',
+    });
+    res.status(upstream.status);
+    upstream.headers.forEach((value, key) => {
+      const lower = key.toLowerCase();
+      if (lower === 'content-encoding' || lower === 'content-length' || lower === 'transfer-encoding') {
+        return;
+      }
+      res.setHeader(key, value);
+    });
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.send(buf);
+  } catch {
+    res.status(502).send('Auth proxy unavailable');
+  }
+});
+
+const firstPartyOAuthProbeCache = new Map<string, { ready: boolean; checkedAt: number }>();
+
+app.get('/api/auth/first-party-status', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  const rawHost = String(req.header('x-forwarded-host') || req.header('host') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const host = rawHost.split(':')[0];
+  const isCustomHttpsHost =
+    Boolean(host) &&
+    host !== 'localhost' &&
+    host !== '127.0.0.1' &&
+    !host.endsWith('.firebaseapp.com') &&
+    !host.endsWith('.web.app') &&
+    !host.endsWith('.run.app');
+
+  const clientId =
+    firebaseConfig.oAuthClientId ||
+    FALLBACK_FIREBASE_CONFIG.oAuthClientId ||
+    '';
+
+  if (!isCustomHttpsHost || !clientId) {
+    res.json({
+      firstPartyReady: false,
+      authDomain: firebaseConfig.authDomain,
+      redirectUri: host ? `https://${host}/__/auth/handler` : '',
+      clientId,
+    });
+    return;
+  }
+
+  const cached = firstPartyOAuthProbeCache.get(host);
+  if (cached && Date.now() - cached.checkedAt < 60 * 1000) {
+    res.json({
+      firstPartyReady: cached.ready,
+      authDomain: cached.ready ? host : firebaseConfig.authDomain,
+      redirectUri: `https://${host}/__/auth/handler`,
+      clientId,
+    });
+    return;
+  }
+
+  try {
+    const redirectUri = `https://${host}/__/auth/handler`;
+    const oauthCheckUrl =
+      'https://accounts.google.com/o/oauth2/auth' +
+      `?response_type=code` +
+      `&client_id=${encodeURIComponent(clientId)}` +
+      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+      `&scope=openid+email+profile`;
+    const probeResp = await fetchWithTimeout(oauthCheckUrl, { method: 'GET', redirect: 'manual' }, 3500);
+    const location = (probeResp.headers.get('location') || '').toLowerCase();
+    const ready =
+      probeResp.status >= 300 &&
+      probeResp.status < 400 &&
+      Boolean(location) &&
+      !location.includes('oauth/error') &&
+      !location.includes('redirect_uri_mismatch');
+
+    firstPartyOAuthProbeCache.set(host, { ready, checkedAt: Date.now() });
+    res.json({
+      firstPartyReady: ready,
+      authDomain: ready ? host : firebaseConfig.authDomain,
+      redirectUri,
+      clientId,
+    });
+  } catch {
+    res.json({
+      firstPartyReady: false,
+      authDomain: firebaseConfig.authDomain,
+      redirectUri: `https://${host}/__/auth/handler`,
+      clientId,
+    });
+  }
 });
 
 app.post('/api/analytics/view', (req, res) => {

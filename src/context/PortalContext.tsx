@@ -24,11 +24,14 @@ import {
 import {
   auth,
   db,
+  ensureOptimalAuthDomain,
   getAdminInviteDocId,
+  getCachedFirstPartyAuthStatus,
   googleProvider,
   handleFirestoreError,
   isBootstrappedSuperAdminEmail,
   OperationType,
+  type FirstPartyAuthStatus,
 } from '../lib/firebase';
 import { mergeWithStandardCategories } from '../lib/categories';
 import { DEFAULT_PORTAL_SETTINGS } from '../lib/seedData';
@@ -53,7 +56,9 @@ export interface AuthErrorState {
   hostname: string;
   isInAppBrowser?: boolean;
   isIframeBlocked?: boolean;
+  isPwaAuthBlocked?: boolean;
   isThirdPartyCookieBlocked?: boolean;
+  requiredRedirectUri?: string;
 }
 
 interface PortalContextValue {
@@ -64,6 +69,7 @@ interface PortalContextValue {
   signingIn: boolean;
   authError: AuthErrorState | null;
   clearAuthError: () => void;
+  firstPartyAuthStatus: FirstPartyAuthStatus;
   isStaff: boolean;
   isAdmin: boolean;
   isSuperAdmin: boolean;
@@ -148,6 +154,18 @@ function detectInsideIframe(): boolean {
   }
 }
 
+function detectStandalonePWA(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 const PortalContext = createContext<PortalContextValue | null>(null);
 
 export function PortalProvider({ children }: { children: React.ReactNode }) {
@@ -157,6 +175,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const [profileSyncing, setProfileSyncing] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<AuthErrorState | null>(null);
+  const [firstPartyAuthStatus, setFirstPartyAuthStatus] = useState<FirstPartyAuthStatus>(() =>
+    getCachedFirstPartyAuthStatus()
+  );
   const signingInRef = useRef(false);
 
   const clearAuthError = useCallback(() => {
@@ -440,8 +461,21 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     let redirectResolved = false;
 
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && signingInRef.current) {
+        signingInRef.current = false;
+        setSigningIn(false);
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', handlePageShow);
+    }
+
     const initAuth = async () => {
       try {
+        const fpStatus = await ensureOptimalAuthDomain();
+        if (active) setFirstPartyAuthStatus(fpStatus);
+
         const redirectCred = await getRedirectResult(auth);
         if (!active) return;
         if (redirectCred?.user) {
@@ -454,13 +488,17 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         } else {
           const hadPendingRedirect = consumeRecentPendingRedirect();
           if (hadPendingRedirect && !auth.currentUser) {
+            const latestFp = getCachedFirstPartyAuthStatus();
             setAuthError({
               code: 'auth/redirect-blocked-cookies',
-              message:
-                'এই ব্রাউজার বা PWA অ্যাপে তৃতীয়-পক্ষের কুকি ব্লক থাকায় Redirect লগইন সম্পন্ন হয়নি। অনুগ্রহ করে উপরের "Sign in with Google" পপআপ বাটন চাপুন অথবা Chrome/Safari ব্রাউজারে খুলে লগইন করুন।',
+              message: latestFp.firstPartyReady
+                ? 'ব্রাউজার বা PWA-তে লগইন সেশন সম্পূর্ণ হয়নি। আবার "Sign in with Google" বাটন চাপুন।'
+                : 'এই ব্রাউজার বা PWA অ্যাপে তৃতীয়-পক্ষের কুকি/স্টোরেজ ব্লক থাকায় Redirect লগইন সম্পন্ন হয়নি। অনুগ্রহ করে পপআপ অনুমতি দিয়ে "Sign in with Google" চাপুন অথবা Chrome ব্রাউজারে খুলে লগইন করুন।',
               isUnauthorizedDomain: false,
               hostname: typeof window !== 'undefined' ? window.location.hostname : '',
-              isThirdPartyCookieBlocked: true,
+              isPwaAuthBlocked: detectStandalonePWA(),
+              isThirdPartyCookieBlocked: !latestFp.firstPartyReady,
+              requiredRedirectUri: !latestFp.firstPartyReady ? latestFp.redirectUri : undefined,
             });
           }
         }
@@ -507,6 +545,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
       unsub();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pageshow', handlePageShow);
+      }
     };
   }, [syncUserProfile, formatAuthError]);
 
@@ -627,6 +668,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     signingInRef.current = true;
     setSigningIn(true);
     setAuthError(null);
+    const fpStatus = await ensureOptimalAuthDomain();
+    setFirstPartyAuthStatus(fpStatus);
     markPendingRedirect();
     try {
       await signInWithRedirect(auth, googleProvider);
@@ -652,6 +695,14 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    const fpStatus = getCachedFirstPartyAuthStatus();
+    const isPwa = detectStandalonePWA();
+
+    if (isPwa && fpStatus.firstPartyReady && !detectInsideIframe()) {
+      await signInWithGoogleRedirect();
+      return;
+    }
+
     signingInRef.current = true;
     setSigningIn(true);
     setAuthError(null);
@@ -674,8 +725,19 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         typeof error === 'object' && error !== null && 'code' in error
           ? String((error as { code?: unknown }).code || '')
           : '';
+      const latestFp = getCachedFirstPartyAuthStatus();
 
-      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      if (isPwa && !latestFp.firstPartyReady) {
+        setAuthError({
+          code: code || 'auth/pwa-popup-blocked',
+          message:
+            'ইন্সটল করা PWA অ্যাপের ভেতর থেকে পপআপ লগইন ব্রাউজার আটকে দিয়েছে। নিচের বাটনে চাপ দিয়ে সরাসরি Chrome/Safari ব্রাউজারে খুলে লগইন করুন।',
+          isUnauthorizedDomain: false,
+          hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+          isPwaAuthBlocked: true,
+          requiredRedirectUri: latestFp.redirectUri,
+        });
+      } else if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
         if (detectInsideIframe()) {
           setAuthError({
             code,
@@ -685,7 +747,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             hostname: typeof window !== 'undefined' ? window.location.hostname : '',
             isIframeBlocked: true,
           });
-        } else {
+        } else if (latestFp.firstPartyReady || (typeof window !== 'undefined' && window.location.hostname === 'localhost')) {
           try {
             markPendingRedirect();
             await signInWithRedirect(auth, googleProvider);
@@ -694,6 +756,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             clearPendingRedirect();
             setAuthError(formatAuthError(redirectErr));
           }
+        } else {
+          setAuthError(formatAuthError(error));
         }
       } else {
         setAuthError(formatAuthError(error));
@@ -702,7 +766,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       setSigningIn(false);
       signingInRef.current = false;
     }
-  }, [formatAuthError, syncUserProfile]);
+  }, [formatAuthError, signInWithGoogleRedirect, syncUserProfile]);
 
   const signOutUser = useCallback(async () => {
     clearPendingRedirect();
@@ -743,6 +807,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         signingIn,
         authError,
         clearAuthError,
+        firstPartyAuthStatus,
         isStaff,
         isAdmin,
         isSuperAdmin,

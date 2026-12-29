@@ -66,6 +66,9 @@
     }
   ],
   "rewrites": [
+    { "source": "/__/firebase/init.json", "destination": "/api/index" },
+    { "source": "/__/auth/(.*)", "destination": "https://gen-lang-client-0628912980.firebaseapp.com/__/auth/$1" },
+    { "source": "/__/firebase/(.*)", "destination": "https://gen-lang-client-0628912980.firebaseapp.com/__/firebase/$1" },
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/uploads/(.*)", "destination": "/api/index" },
     { "source": "/n/(.*)", "destination": "/api/index" },

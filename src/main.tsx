@@ -25,6 +25,9 @@ async function checkForNewDeployment(
 
   try {
     await registration?.update().catch(() => {});
+    if (registration?.waiting) {
+      registration.waiting.postMessage({type: 'SKIP_WAITING'});
+    }
     const resp = await fetch(`/version.json?t=${Date.now()}`, {
       cache: 'no-store',
       headers: {
@@ -39,13 +42,17 @@ async function checkForNewDeployment(
       return false;
     }
 
-    const alreadyReloaded =
-      window.sessionStorage.getItem('sr_reloaded_build') === latestBuildId;
-    if (alreadyReloaded) return false;
+    const attemptKey = `sr_reload_attempts_${latestBuildId}`;
+    const attempts = Number(window.sessionStorage.getItem(attemptKey) || '0');
+    if (attempts >= 2) return false;
 
-    window.sessionStorage.setItem('sr_reloaded_build', latestBuildId);
+    window.sessionStorage.setItem(attemptKey, String(attempts + 1));
     await clearRuntimePageCache();
     await registration?.update().catch(() => {});
+    if (registration?.waiting) {
+      registration.waiting.postMessage({type: 'SKIP_WAITING'});
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    }
     window.location.reload();
     return true;
   } catch {
@@ -72,6 +79,20 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       });
     });
 
+    const triggerCheck = () => {
+      void checkForNewDeployment(swRegistration);
+    };
+
+    void checkForNewDeployment();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        triggerCheck();
+      }
+    });
+    window.addEventListener('focus', triggerCheck);
+    window.addEventListener('pageshow', triggerCheck);
+    window.addEventListener('online', triggerCheck);
+
     const updateSW = registerSW({
       immediate: true,
       onNeedRefresh() {
@@ -82,22 +103,7 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       onRegisteredSW(_swUrl, registration) {
         if (!registration) return;
         swRegistration = registration;
-
         void checkForNewDeployment(registration);
-
-        const triggerCheck = () => {
-          void checkForNewDeployment(swRegistration);
-        };
-
-        document.addEventListener('visibilitychange', () => {
-          if (document.visibilityState === 'visible') {
-            triggerCheck();
-          }
-        });
-        window.addEventListener('focus', triggerCheck);
-        window.addEventListener('pageshow', triggerCheck);
-        window.addEventListener('online', triggerCheck);
-
         setInterval(triggerCheck, 30 * 1000);
       },
     });

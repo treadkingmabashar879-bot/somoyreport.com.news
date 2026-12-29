@@ -38,6 +38,68 @@ googleProvider.addScope('email');
 googleProvider.addScope('profile');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+export interface FirstPartyAuthStatus {
+  firstPartyReady: boolean;
+  authDomain: string;
+  redirectUri: string;
+  clientId: string;
+}
+
+let firstPartyCheckPromise: Promise<FirstPartyAuthStatus> | null = null;
+let cachedFirstPartyStatus: FirstPartyAuthStatus = {
+  firstPartyReady: false,
+  authDomain: firebaseConfig.authDomain,
+  redirectUri:
+    typeof window !== 'undefined' ? `${window.location.origin}/__/auth/handler` : '',
+  clientId: firebaseConfig.oAuthClientId || '',
+};
+
+export function getCachedFirstPartyAuthStatus(): FirstPartyAuthStatus {
+  return cachedFirstPartyStatus;
+}
+
+export async function ensureOptimalAuthDomain(force = false): Promise<FirstPartyAuthStatus> {
+  if (typeof window === 'undefined') return cachedFirstPartyStatus;
+  if (force) firstPartyCheckPromise = null;
+  if (firstPartyCheckPromise) return firstPartyCheckPromise;
+
+  firstPartyCheckPromise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 3000);
+      try {
+        const res = await fetch('/api/auth/first-party-status', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = (await res.json()) as Partial<FirstPartyAuthStatus>;
+          const nextStatus: FirstPartyAuthStatus = {
+            firstPartyReady: Boolean(data.firstPartyReady),
+            authDomain: data.authDomain || firebaseConfig.authDomain,
+            redirectUri: data.redirectUri || `${window.location.origin}/__/auth/handler`,
+            clientId: data.clientId || firebaseConfig.oAuthClientId || '',
+          };
+          cachedFirstPartyStatus = nextStatus;
+          if (nextStatus.firstPartyReady && nextStatus.authDomain) {
+            auth.config.authDomain = nextStatus.authDomain;
+          } else {
+            auth.config.authDomain = firebaseConfig.authDomain;
+          }
+          return nextStatus;
+        }
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } catch {
+      // keep default firebaseConfig.authDomain safely
+    }
+    return cachedFirstPartyStatus;
+  })();
+
+  return firstPartyCheckPromise;
+}
+
 export function getAdminInviteDocId(email: string): string {
   const clean = (email || '').trim().toLowerCase();
   return `inv_${clean.replace(/[^a-z0-9]/g, '_')}`.slice(0, 128);
