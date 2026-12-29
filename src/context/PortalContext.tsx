@@ -554,13 +554,14 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const refreshPortalData = useCallback(async () => {
     setDataLoading(true);
     try {
-      const [settingsSnap, catSnap, tagSnap, authorSnap, adSnap, notifSnap] = await Promise.all([
+      const [settingsSnap, catSnap, tagSnap, authorSnap, adSnap, notifSnap, liveSnap] = await Promise.all([
         getDoc(doc(db, 'settings', 'portal_config')).catch(() => null),
         getDocs(query(collection(db, 'categories'), where('isVisible', '==', true), limit(50))).catch(() => null),
         getDocs(query(collection(db, 'tags'), limit(40))).catch(() => null),
         getDocs(query(collection(db, 'authors'), where('isActive', '==', true), limit(30))).catch(() => null),
         getDocs(query(collection(db, 'advertisements'), where('isActive', '==', true), limit(30))).catch(() => null),
         getDocs(query(collection(db, 'notifications'), where('isActive', '==', true), orderBy('createdAt', 'desc'), limit(5))).catch(() => null),
+        getDoc(doc(db, 'live_streams', 'main')).catch(() => null),
       ]);
 
       if (settingsSnap && settingsSnap.exists()) {
@@ -584,6 +585,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       }
       if (notifSnap) {
         setNotifications(notifSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EditorialNotification, 'id'>) })));
+      }
+      if (liveSnap && liveSnap.exists()) {
+        setLiveStream({
+          id: liveSnap.id,
+          ...(liveSnap.data() as Omit<LiveStreamConfig, 'id'>),
+        });
       }
     } finally {
       setDataLoading(false);

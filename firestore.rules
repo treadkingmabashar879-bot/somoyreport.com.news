@@ -28,9 +28,32 @@ service cloud.firestore {
 
     function isVerifiedUser() {
       return isSignedIn() && (
-        request.auth.token.email_verified == true ||
-        (request.auth.token.firebase is map && request.auth.token.firebase.sign_in_provider == 'google.com')
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
+        ('firebase' in request.auth.token && request.auth.token.firebase is map && 'sign_in_provider' in request.auth.token.firebase && request.auth.token.firebase.sign_in_provider == 'google.com')
       );
+    }
+
+    function hasTokenEmail() {
+      return isSignedIn() && (
+        ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.size() > 0) ||
+        (
+          'firebase' in request.auth.token &&
+          request.auth.token.firebase is map &&
+          'identities' in request.auth.token.firebase &&
+          request.auth.token.firebase.identities is map &&
+          'email' in request.auth.token.firebase.identities &&
+          request.auth.token.firebase.identities.email is list &&
+          request.auth.token.firebase.identities.email.size() > 0 &&
+          request.auth.token.firebase.identities.email[0] is string &&
+          request.auth.token.firebase.identities.email[0].size() > 0
+        )
+      );
+    }
+
+    function tokenEmail() {
+      return ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.size() > 0)
+        ? request.auth.token.email
+        : request.auth.token.firebase.identities.email[0];
     }
 
     function isOwner(userId) {
@@ -38,24 +61,30 @@ service cloud.firestore {
     }
 
     function isBootstrappedSuperAdmin() {
-      return isVerifiedUser() && request.auth.token.email is string &&
-        request.auth.token.email.lower() in [
+      return isVerifiedUser() && (
+        (hasTokenEmail() && tokenEmail().lower() in [
           'treadkingmabashar879@gmail.com',
           'mahmudreaz43@gmail.com',
           'somoyreport.news@gmail.com'
-        ];
+        ]) ||
+        request.auth.uid in [
+          'j4mF7mgAlPS5S9Se5Q3ID6Qds9w2',
+          'UVTS9B7elYRu4BLdsZr7vj8jEs83',
+          'VR7OmFApVISiSwSgmkGrlTxoyCJ3'
+        ]
+      );
     }
 
     function getAdminInviteIdForToken() {
-      return 'inv_' + request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+      return 'inv_' + tokenEmail().lower().replace('[^a-z0-9]', '_');
     }
 
     function hasMatchingAdminInvite(targetRole) {
       return isVerifiedUser()
-        && request.auth.token.email is string
-        && request.auth.token.email.size() <= 120
+        && hasTokenEmail()
+        && tokenEmail().size() <= 120
         && exists(/databases/$(database)/documents/admin_invites/$(getAdminInviteIdForToken()))
-        && get(/databases/$(database)/documents/admin_invites/$(getAdminInviteIdForToken())).data.email.lower() == request.auth.token.email.lower()
+        && get(/databases/$(database)/documents/admin_invites/$(getAdminInviteIdForToken())).data.email.lower() == tokenEmail().lower()
         && get(/databases/$(database)/documents/admin_invites/$(getAdminInviteIdForToken())).data.role == targetRole;
     }
 
@@ -366,6 +395,18 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLiveSegment(data) {
+      return data.keys().hasAll(['seq', 'slot', 'mimeType', 'dataBase64', 'uploadedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['seq', 'slot', 'mimeType', 'dataBase64', 'uploadedBy', 'createdAt', 'updatedAt'])
+        && data.seq is number && data.seq >= 1
+        && data.slot is number && data.slot >= 0 && data.slot < 8
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 750000
+        && isValidId(data.uploadedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidDistributionSecret(data) {
       return data.keys().hasAll([
           'autoIndexOnPublish', 'autoWebSubOnPublish', 'autoSocialWebhookOnPublish',
@@ -400,12 +441,18 @@ service cloud.firestore {
         isSuperAdmin() || (
           isOwner(userId) &&
           incoming().uid == request.auth.uid &&
-          request.auth.token.email is string &&
-          incoming().email.lower() == request.auth.token.email.lower() &&
-          (incoming().role == 'reader' || hasMatchingAdminInvite(incoming().role)) &&
           incoming().status == 'active' &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time
+          incoming().updatedAt == request.time && (
+            (
+              hasTokenEmail() &&
+              incoming().email.lower() == tokenEmail().lower() &&
+              (incoming().role == 'reader' || hasMatchingAdminInvite(incoming().role))
+            ) || (
+              !hasTokenEmail() &&
+              incoming().role == 'reader'
+            )
+          )
         )
       );
       allow update: if isValidId(userId) && isVerifiedUser() && isValidUser(incoming()) &&
@@ -432,8 +479,8 @@ service cloud.firestore {
     }
 
     match /admin_invites/{inviteId} {
-      allow get: if isValidId(inviteId) && (isSuperAdmin() || (isVerifiedUser() && request.auth.token.email is string && existing().email.lower() == request.auth.token.email.lower()));
-      allow list: if isSuperAdmin() || (isVerifiedUser() && request.auth.token.email is string && (existing().email == request.auth.token.email || existing().email == request.auth.token.email.lower()));
+      allow get: if isValidId(inviteId) && (isSuperAdmin() || (isVerifiedUser() && hasTokenEmail() && existing().email.lower() == tokenEmail().lower()));
+      allow list: if isSuperAdmin() || (isVerifiedUser() && hasTokenEmail() && (existing().email == tokenEmail() || existing().email == tokenEmail().lower()));
       allow create: if isValidId(inviteId) && isSuperAdmin() && isValidAdminInvite(incoming()) &&
         incoming().invitedBy == request.auth.uid && incoming().createdAt == request.time;
       allow update: if isValidId(inviteId) && isSuperAdmin() && isValidAdminInvite(incoming());
@@ -639,6 +686,22 @@ service cloud.firestore {
       allow update: if isValidId(streamId) && isAdmin() && isValidLiveStream(incoming()) &&
         incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
       allow delete: if isValidId(streamId) && isAdmin();
+
+      match /segments/{segmentId} {
+        allow get: if isValidId(streamId) && isValidId(segmentId) && (
+          get(/databases/$(database)/documents/live_streams/$(streamId)).data.isLive == true ||
+          isEditorialStaff()
+        );
+        allow list: if isValidId(streamId) && (
+          get(/databases/$(database)/documents/live_streams/$(streamId)).data.isLive == true ||
+          isEditorialStaff()
+        );
+        allow create: if isValidId(streamId) && isValidId(segmentId) && isAdmin() && isValidLiveSegment(incoming()) &&
+          incoming().uploadedBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(streamId) && isValidId(segmentId) && isAdmin() && isValidLiveSegment(incoming()) &&
+          incoming().uploadedBy == request.auth.uid && incoming().updatedAt == request.time;
+        allow delete: if isValidId(streamId) && isValidId(segmentId) && isAdmin();
+      }
     }
 
     match /distribution_secrets/{configId} {

@@ -48,7 +48,8 @@ export function toSlug(input: string): string {
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
-  return cleaned.slice(0, 150) || `story-${Date.now().toString(36)}`;
+  const result = cleaned.length >= 2 ? cleaned : `story-${cleaned || Date.now().toString(36)}`;
+  return result.slice(0, 150);
 }
 
 export function isValidSlug(slug: string): boolean {

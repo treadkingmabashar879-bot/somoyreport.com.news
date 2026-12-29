@@ -82,6 +82,17 @@ export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSour
     );
     const host = parsed.hostname.toLowerCase();
 
+    if (host.includes('youtube.com') || host === 'youtu.be' || host.endsWith('.youtu.be')) {
+      const channelMatch = parsed.pathname.match(/^\/channel\/(UC[a-zA-Z0-9_-]{10,40})\/live\/?$/);
+      if (channelMatch) {
+        return {
+          kind: 'embed',
+          src: `https://www.youtube.com/embed/live_stream?channel=${channelMatch[1]}&rel=0`,
+        };
+      }
+      return { kind: 'none' };
+    }
+
     if (host.includes('vimeo.com') && !host.includes('player.vimeo.com')) {
       const id = parsed.pathname.replace(/^\/+/, '').split('/')[0] || '';
       if (/^\d+$/.test(id)) {

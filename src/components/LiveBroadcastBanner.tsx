@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import Hls from 'hls.js';
-import { Maximize2, Minimize2, Radio, User, Volume2, VolumeX } from 'lucide-react';
+import { ExternalLink, Maximize2, Minimize2, Radio, User, Volume2, VolumeX } from 'lucide-react';
+import { db } from '../lib/firebase';
 import { useResolvedMediaSrc } from '../lib/mediaBlobResolver';
 import { isSafeUrl } from '../lib/sanitize';
 import { classifyVideoSource } from '../lib/videoUtils';
@@ -21,6 +23,26 @@ interface PlaylistSegment {
 interface QueuedSegment {
   seq: number;
   objectUrl: string;
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binStr = atob(base64);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType || 'video/webm' });
+}
+
+function toTimestampMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'object' && val !== null && 'toMillis' in val && typeof (val as { toMillis: unknown }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  if (typeof val === 'object' && val !== null && 'seconds' in val) {
+    return Number((val as { seconds: number }).seconds || 0) * 1000;
+  }
+  return 0;
 }
 
 function appendEmbedAutoplayParams(embedSrc: string, muted: boolean): string {
@@ -98,6 +120,7 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const segmentQueueRef = useRef<QueuedSegment[]>([]);
   const lastFetchedSeqRef = useRef<number>(0);
+  const firestoreDeliveredRef = useRef<boolean>(false);
   const playingUrlRef = useRef<string | null>(null);
   const [cameraWaiting, setCameraWaiting] = useState(true);
 
@@ -111,6 +134,7 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
     }
     segmentQueueRef.current = [];
     lastFetchedSeqRef.current = 0;
+    firestoreDeliveredRef.current = false;
   }, []);
 
   const playNextCameraSegment = useCallback(() => {
@@ -149,48 +173,93 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
 
     let cancelled = false;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    const streamStartMs = toTimestampMs(stream.startedAt) || toTimestampMs(stream.updatedAt);
     setCameraWaiting(true);
 
+    const enqueueObjectUrl = (seq: number, objectUrl: string) => {
+      segmentQueueRef.current.push({ seq, objectUrl });
+      while (segmentQueueRef.current.length > 5) {
+        const dropped = segmentQueueRef.current.shift();
+        if (dropped) URL.revokeObjectURL(dropped.objectUrl);
+      }
+      const vid = cameraVideoRef.current;
+      if (vid && (vid.paused || vid.ended || !playingUrlRef.current)) {
+        playNextCameraSegment();
+      }
+    };
+
+    // Primary: real-time Firestore segments subscription (works seamlessly across Vercel instances & devices)
+    const unsubSegments = onSnapshot(
+      query(collection(db, 'live_streams', 'main', 'segments'), limit(8)),
+      (snap) => {
+        if (cancelled) return;
+        const rows = snap.docs
+          .map((d) => d.data() as {
+            seq?: number;
+            mimeType?: string;
+            dataBase64?: string;
+            updatedAt?: unknown;
+          })
+          .filter((row) => typeof row.seq === 'number' && typeof row.dataBase64 === 'string' && row.dataBase64.length > 0)
+          .filter((row) => {
+            if (!streamStartMs) return true;
+            const segMs = toTimestampMs(row.updatedAt);
+            return !segMs || segMs >= streamStartMs - 10_000;
+          })
+          .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
+
+        if (rows.length === 0) return;
+
+        const unseen =
+          lastFetchedSeqRef.current === 0
+            ? rows.slice(-2)
+            : rows.filter((r) => Number(r.seq || 0) > lastFetchedSeqRef.current);
+
+        for (const seg of unseen) {
+          const seqNum = Number(seg.seq || 0);
+          if (!seqNum || seqNum <= lastFetchedSeqRef.current) continue;
+          try {
+            const blob = base64ToBlob(seg.dataBase64!, seg.mimeType || 'video/webm');
+            if (blob.size === 0) continue;
+            firestoreDeliveredRef.current = true;
+            lastFetchedSeqRef.current = seqNum;
+            enqueueObjectUrl(seqNum, URL.createObjectURL(blob));
+          } catch {
+            // skip malformed chunk
+          }
+        }
+      },
+      () => {
+        // fallback HTTP polling below handles delivery if snapshot listener is blocked
+      }
+    );
+
+    // Secondary: HTTP relay polling for single-container localhost setups
     const pollPlaylist = async () => {
-      if (cancelled) return;
+      if (cancelled || firestoreDeliveredRef.current) return;
       try {
         const res = await fetch('/api/live/playlist', { cache: 'no-store' });
-        if (res.ok) {
+        if (res.ok && !firestoreDeliveredRef.current) {
           const data = (await res.json()) as {
             active?: boolean;
             segments?: PlaylistSegment[];
           };
           const segments = Array.isArray(data.segments) ? data.segments : [];
           if (segments.length > 0) {
-            let toFetch: PlaylistSegment[] = [];
-            if (lastFetchedSeqRef.current === 0) {
-              // Join at latest segment for low latency
-              toFetch = segments.slice(-2);
-            } else {
-              toFetch = segments.filter((s) => s.seq > lastFetchedSeqRef.current);
-            }
+            const toFetch =
+              lastFetchedSeqRef.current === 0
+                ? segments.slice(-2)
+                : segments.filter((s) => s.seq > lastFetchedSeqRef.current);
 
             for (const seg of toFetch) {
-              if (cancelled) break;
+              if (cancelled || firestoreDeliveredRef.current) break;
               lastFetchedSeqRef.current = Math.max(lastFetchedSeqRef.current, seg.seq);
               try {
                 const segRes = await fetch(`/api/live/segment/${seg.seq}`, { cache: 'no-store' });
                 if (!segRes.ok) continue;
                 const blob = await segRes.blob();
                 if (cancelled || blob.size === 0) continue;
-                const objectUrl = URL.createObjectURL(blob);
-                segmentQueueRef.current.push({ seq: seg.seq, objectUrl });
-
-                // Prevent queue bloat if tab backgrounded
-                while (segmentQueueRef.current.length > 5) {
-                  const dropped = segmentQueueRef.current.shift();
-                  if (dropped) URL.revokeObjectURL(dropped.objectUrl);
-                }
-
-                const vid = cameraVideoRef.current;
-                if (vid && (vid.paused || vid.ended || !playingUrlRef.current)) {
-                  playNextCameraSegment();
-                }
+                enqueueObjectUrl(seg.seq, URL.createObjectURL(blob));
               } catch {
                 // skip transient segment error
               }
@@ -200,20 +269,21 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
       } catch {
         // transient network error while polling
       } finally {
-        if (!cancelled) {
-          pollTimer = setTimeout(pollPlaylist, 1600);
+        if (!cancelled && !firestoreDeliveredRef.current) {
+          pollTimer = setTimeout(pollPlaylist, 1800);
         }
       }
     };
 
-    void pollPlaylist();
+    pollTimer = setTimeout(pollPlaylist, 1500);
 
     return () => {
       cancelled = true;
+      unsubSegments();
       if (pollTimer) clearTimeout(pollTimer);
       cleanupCameraBuffers();
     };
-  }, [stream.mode, stream.isLive, collapsed, cleanupCameraBuffers, playNextCameraSegment]);
+  }, [stream.mode, stream.isLive, stream.startedAt, stream.updatedAt, collapsed, cleanupCameraBuffers, playNextCameraSegment]);
 
   if (!stream.isLive) return null;
 
@@ -242,6 +312,18 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {stream.mode === 'stream_url' && isSafeUrl(stream.streamUrl) && (
+            <a
+              href={stream.streamUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1 text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-slate-100 rounded inline-flex items-center gap-1 transition-colors"
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span className="hidden sm:inline">{lang === 'bn' ? 'মূল লিংক' : 'Watch Link'}</span>
+            </a>
+          )}
+
           {stream.mode !== 'stream_url' || classified.kind !== 'embed' ? (
             <button
               type="button"
@@ -347,8 +429,8 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
               <Radio className="w-8 h-8 text-[#B91C1C] mx-auto" />
               <p>
                 {lang === 'bn'
-                  ? 'সরাসরি সম্প্রচারের লিংকটি লোড হচ্ছে অথবা বৈধ নয়।'
-                  : 'Live stream URL is currently unavailable.'}
+                  ? 'সরাসরি সম্প্রচার দেখতে নিচের বাটনে ক্লিক করুন।'
+                  : 'Click below to open the live stream.'}
               </p>
               {isSafeUrl(stream.streamUrl) && (
                 <a

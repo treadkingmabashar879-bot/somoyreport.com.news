@@ -303,6 +303,21 @@
       },
       "required": ["titleBn", "titleEn", "mode", "isLive", "updatedBy", "updatedAt"]
     },
+    "LiveSegment": {
+      "title": "LiveSegment",
+      "description": "Rolling live camera/screen media segment stored for cross-instance real-time playback.",
+      "type": "object",
+      "properties": {
+        "seq": { "type": "number" },
+        "slot": { "type": "number" },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "dataBase64": { "type": "string", "minLength": 1, "maxLength": 750000 },
+        "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["seq", "slot", "mimeType", "dataBase64", "uploadedBy", "createdAt", "updatedAt"]
+    },
     "DistributionSecret": {
       "title": "DistributionSecret",
       "description": "Admin-only auto-publish, search engine IndexNow, Telegram, Facebook Page, and webhook credentials.",
@@ -387,6 +402,10 @@
     "/live_streams/{streamId}": {
       "schema": { "$ref": "#/entities/LiveStream" },
       "description": "Live video broadcast room state displayed on homepage when active."
+    },
+    "/live_streams/{streamId}/segments/{segmentId}": {
+      "schema": { "$ref": "#/entities/LiveSegment" },
+      "description": "Rolling live studio camera/screen video chunks for public live viewers."
     },
     "/distribution_secrets/{configId}": {
       "schema": { "$ref": "#/entities/DistributionSecret" },

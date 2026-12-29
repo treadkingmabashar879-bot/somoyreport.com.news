@@ -162,11 +162,15 @@ function saveUploadedBuffer(
   ensureDir(TMP_UPLOADS_DIR);
   fs.writeFileSync(path.join(TMP_UPLOADS_DIR, finalName), buffer);
 
-  try {
-    ensureDir(PUBLIC_UPLOADS_DIR);
-    fs.writeFileSync(path.join(PUBLIC_UPLOADS_DIR, finalName), buffer);
-  } catch {
-    // ignore if public is read-only in production
+  let publicPersisted = false;
+  if (!process.env.VERCEL) {
+    try {
+      ensureDir(PUBLIC_UPLOADS_DIR);
+      fs.writeFileSync(path.join(PUBLIC_UPLOADS_DIR, finalName), buffer);
+      publicPersisted = true;
+    } catch {
+      // ignore if public is read-only in production
+    }
   }
 
   try {
@@ -184,6 +188,7 @@ function saveUploadedBuffer(
     storagePath: `uploads/${finalName}`,
     sizeBytes: buffer.length,
     mimeType: finalMime,
+    ephemeral: !publicPersisted,
   };
 }
 

@@ -407,7 +407,7 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
           const result = await saveAiDraftsToFirestore({
             drafts: drafted,
             userUid: user.uid,
-            userEmail: user.email || '',
+            userEmail: user.email || user.providerData?.find((p) => Boolean(p?.email))?.email || portalUser?.email || '',
             userRole: portalUser?.role || 'admin',
             authors: authorsRef.current,
             existingArticles: articlesRef.current,
@@ -496,7 +496,7 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
               const { savedCount, ackKeys } = await saveAiDraftsToFirestore({
                 drafts: pendData.articles,
                 userUid: user.uid,
-                userEmail: user.email || '',
+                userEmail: user.email || user.providerData?.find((p) => Boolean(p?.email))?.email || portalUser?.email || '',
                 userRole: portalUser?.role || 'admin',
                 authors: authorsRef.current,
                 existingArticles: articlesRef.current,
@@ -799,7 +799,9 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
               <div className="text-sm font-bold text-[#0B1B36]">
                 {portalUser?.displayName || user.displayName}
               </div>
-              <div className="text-[11px] text-slate-400">{user.email}</div>
+              <div className="text-[11px] text-slate-400">
+                {user.email || user.providerData?.find((p) => Boolean(p?.email))?.email || portalUser?.email}
+              </div>
             </div>
           </div>
 

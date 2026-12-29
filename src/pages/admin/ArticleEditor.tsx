@@ -313,16 +313,18 @@ export function ArticleEditor({
       .filter(Boolean)
       .slice(0, 24);
 
-    const existingCreatedAt =
-      existingArticle?.createdAt &&
-      typeof (existingArticle.createdAt as { toMillis?: unknown }).toMillis === 'function'
-        ? existingArticle.createdAt
-        : serverTimestamp();
-    const existingPublishedAt =
-      existingArticle?.publishedAt &&
-      typeof (existingArticle.publishedAt as { toMillis?: unknown }).toMillis === 'function'
-        ? existingArticle.publishedAt
-        : serverTimestamp();
+    const toFirestoreTimestamp = (val: unknown): Timestamp | null => {
+      if (!val || typeof val !== 'object') return null;
+      const obj = val as { toMillis?: unknown; seconds?: number; nanoseconds?: number };
+      if (typeof obj.toMillis === 'function') return val as Timestamp;
+      if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+        return new Timestamp(obj.seconds, Number(obj.nanoseconds || 0));
+      }
+      return null;
+    };
+
+    const existingCreatedAt = toFirestoreTimestamp(existingArticle?.createdAt) || serverTimestamp();
+    const existingPublishedAt = toFirestoreTimestamp(existingArticle?.publishedAt) || serverTimestamp();
 
     const cleanedTags = selectedTags
       .filter((tagSlug) => tagSlug !== EDITORIAL_SLIDER_TAG)
@@ -455,7 +457,11 @@ export function ArticleEditor({
     try {
       await setDoc(doc(db, 'activity_logs', `log_${Date.now()}`), {
         actorUid: user.uid,
-        actorEmail: user.email || '',
+        actorEmail:
+          user.email ||
+          user.providerData?.find((p) => Boolean(p?.email))?.email ||
+          portalUser?.email ||
+          'admin@somoyreport.com',
         actorRole: portalUser?.role || 'staff',
         action: existingArticle ? 'UPDATE_ARTICLE' : 'CREATE_ARTICLE',
         targetType: 'article',
@@ -619,7 +625,7 @@ export function ArticleEditor({
       )}
 
       {errorMsg && (
-        <div className="p-3 bg-red-50 border border-red-200 text-red-800 text-xs font-medium rounded">
+        <div className="p-3 bg-red-50 border border-red-200 text-red-800 text-xs font-medium rounded break-words whitespace-pre-wrap overflow-hidden">
           {errorMsg}
         </div>
       )}

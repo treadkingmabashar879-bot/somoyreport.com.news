@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   Camera,
   CheckCircle2,
@@ -25,6 +25,9 @@ interface LiveStudioPanelProps {
   onNavigatePublic: (path: string) => void;
 }
 
+const LIVE_SEGMENT_SLOTS = 6;
+const MAX_FIRESTORE_SEGMENT_RAW_BYTES = 520 * 1024;
+
 function pickSupportedRecorderMime(): string {
   if (typeof MediaRecorder === 'undefined') return 'video/webm';
   const candidates = [
@@ -39,6 +42,15 @@ function pickSupportedRecorderMime(): string {
     }
   }
   return '';
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
 }
 
 export function LiveStudioPanel({
@@ -76,6 +88,7 @@ export function LiveStudioPanel({
   const activeRecorderRef = useRef<MediaRecorder | null>(null);
   const segmentLoopActiveRef = useRef(false);
   const loopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const segmentSeqRef = useRef<number>(Math.floor(Date.now() / 1000));
 
   const videoLibrary = mediaItems.filter((m) => m.type === 'video');
 
@@ -94,7 +107,11 @@ export function LiveStudioPanel({
         return;
       }
       const snap = await getDoc(doc(db, 'live_streams', 'main')).catch(() => null);
-      if (!active || !snap || !snap.exists()) return;
+      if (!active) return;
+      if (!snap || !snap.exists()) {
+        setIsLive(false);
+        return;
+      }
       const d = snap.data() as LiveStreamConfig;
       setMode(d.mode || 'stream_url');
       setTitleBn(d.titleBn || 'সময় রিপোর্ট সরাসরি সম্প্রচার');
@@ -160,12 +177,14 @@ export function LiveStudioPanel({
       const effectiveUrl = (overrideUrl !== undefined ? overrideUrl : streamUrl).trim().slice(0, 1000);
 
       if (nextIsLive && effectiveMode !== 'camera' && !effectiveUrl) {
+        setStatusMsg(null);
         setErrorMsg('লাইভ শুরু করার আগে অনুগ্রহ করে ভিডিও বা স্ট্রিম লিংক দিন।');
         return false;
       }
 
       setSaving(true);
       setErrorMsg(null);
+      setStatusMsg(null);
       try {
         await setDoc(doc(db, 'live_streams', 'main'), {
           titleBn: (titleBn.trim() || 'সময় রিপোর্ট সরাসরি সম্প্রচার').slice(0, 200),
@@ -188,6 +207,7 @@ export function LiveStudioPanel({
         );
         return true;
       } catch (err) {
+        setIsLive(Boolean(liveStream?.isLive));
         try {
           handleFirestoreError(err, OperationType.WRITE, 'live_streams/main');
         } catch (formatted) {
@@ -198,7 +218,7 @@ export function LiveStudioPanel({
         setSaving(false);
       }
     },
-    [user, isAdmin, mode, streamUrl, titleBn, titleEn, tickerText, presenterName, posterUrl]
+    [user, isAdmin, mode, streamUrl, titleBn, titleEn, tickerText, presenterName, posterUrl, liveStream?.isLive]
   );
 
   const startCapturePreview = async (
@@ -264,9 +284,40 @@ export function LiveStudioPanel({
     }
   };
 
-  const uploadLiveSegment = async (blob: Blob, mimeType: string) => {
+  const uploadLiveSegment = useCallback(async (blob: Blob, mimeType: string) => {
     const currentUser = auth.currentUser;
     if (!currentUser || blob.size < 256) return;
+
+    const cleanMime = (mimeType.split(';')[0] || 'video/webm').slice(0, 100);
+    segmentSeqRef.current += 1;
+    const seq = segmentSeqRef.current;
+    const slot = seq % LIVE_SEGMENT_SLOTS;
+
+    let anyOk = false;
+
+    // 1. Primary cross-instance Firestore relay so Vercel / multi-instance public viewers always receive live segments
+    if (blob.size <= MAX_FIRESTORE_SEGMENT_RAW_BYTES) {
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const dataBase64 = uint8ToBase64(bytes);
+        if (dataBase64.length > 0 && dataBase64.length <= 750000) {
+          await setDoc(doc(db, 'live_streams', 'main', 'segments', `slot_${slot}`), {
+            seq,
+            slot,
+            mimeType: cleanMime,
+            dataBase64,
+            uploadedBy: currentUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          anyOk = true;
+        }
+      } catch {
+        // fallback to server relay below
+      }
+    }
+
+    // 2. Also push to server relay endpoint for localhost / single-container low-latency streaming
     try {
       const token = await currentUser.getIdToken();
       const resp = await fetch('/api/live/ingest', {
@@ -274,54 +325,70 @@ export function LiveStudioPanel({
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/octet-stream',
-          'x-mime-type': mimeType.split(';')[0] || 'video/webm',
+          'x-mime-type': cleanMime,
         },
         body: blob,
       });
       if (resp.ok) {
-        setSegmentsSent((c) => c + 1);
+        anyOk = true;
       }
     } catch {
-      // keep streaming cleanly
+      // keep streaming cleanly via Firestore relay
     }
-  };
 
-  const runSegmentLoop = useCallback((stream: MediaStream, mimeType: string) => {
-    if (!segmentLoopActiveRef.current) return;
-
-    try {
-      const options: MediaRecorderOptions = mimeType ? { mimeType } : {};
-      const recorder = new MediaRecorder(stream, options);
-      activeRecorderRef.current = recorder;
-      const parts: BlobPart[] = [];
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          parts.push(ev.data);
-        }
-      };
-
-      recorder.onstop = () => {
-        const finalType = recorder.mimeType || mimeType || 'video/webm';
-        const fullBlob = new Blob(parts, { type: finalType });
-        void uploadLiveSegment(fullBlob, finalType);
-        if (segmentLoopActiveRef.current && mediaStreamRef.current) {
-          runSegmentLoop(mediaStreamRef.current, mimeType);
-        }
-      };
-
-      recorder.start();
-      loopTimerRef.current = setTimeout(() => {
-        if (recorder.state === 'recording') {
-          recorder.stop();
-        }
-      }, 3200);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'MediaRecorder error');
-      segmentLoopActiveRef.current = false;
-      setBroadcastingCamera(false);
+    if (anyOk) {
+      setSegmentsSent((c) => c + 1);
     }
   }, []);
+
+  const runSegmentLoop = useCallback(
+    (stream: MediaStream, mimeType: string) => {
+      if (!segmentLoopActiveRef.current) return;
+
+      try {
+        const baseOptions: MediaRecorderOptions = mimeType
+          ? { mimeType, videoBitsPerSecond: 480_000, audioBitsPerSecond: 64_000 }
+          : { videoBitsPerSecond: 480_000, audioBitsPerSecond: 64_000 };
+
+        let recorder: MediaRecorder;
+        try {
+          recorder = new MediaRecorder(stream, baseOptions);
+        } catch {
+          recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+        }
+
+        activeRecorderRef.current = recorder;
+        const parts: BlobPart[] = [];
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            parts.push(ev.data);
+          }
+        };
+
+        recorder.onstop = () => {
+          const finalType = recorder.mimeType || mimeType || 'video/webm';
+          const fullBlob = new Blob(parts, { type: finalType });
+          void uploadLiveSegment(fullBlob, finalType);
+          if (segmentLoopActiveRef.current && mediaStreamRef.current) {
+            runSegmentLoop(mediaStreamRef.current, mimeType);
+          }
+        };
+
+        recorder.start();
+        loopTimerRef.current = setTimeout(() => {
+          if (recorder.state === 'recording') {
+            recorder.stop();
+          }
+        }, 3000);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'MediaRecorder error');
+        segmentLoopActiveRef.current = false;
+        setBroadcastingCamera(false);
+      }
+    },
+    [uploadLiveSegment]
+  );
 
   const handleGoLiveWithCamera = async () => {
     if (!isAdmin) return;
@@ -331,16 +398,30 @@ export function LiveStudioPanel({
     }
     if (!stream) return;
 
+    const saved = await persistLiveState(true, 'camera', '/api/live/playlist');
+    if (!saved) {
+      return;
+    }
+
     const mimeType = pickSupportedRecorderMime();
+    segmentSeqRef.current = Math.floor(Date.now() / 1000);
     setSegmentsSent(0);
     segmentLoopActiveRef.current = true;
     setBroadcastingCamera(true);
     runSegmentLoop(stream, mimeType);
-    await persistLiveState(true, 'camera', '/api/live/playlist');
   };
 
   const handleStopAllLive = async () => {
     stopCameraTracks();
+    const ok = await persistLiveState(false);
+
+    // Clean up relay buffers in background
+    void Promise.allSettled(
+      Array.from({ length: LIVE_SEGMENT_SLOTS }, (_, slot) =>
+        deleteDoc(doc(db, 'live_streams', 'main', 'segments', `slot_${slot}`))
+      )
+    );
+
     try {
       const token = await auth.currentUser?.getIdToken();
       if (token) {
@@ -352,7 +433,7 @@ export function LiveStudioPanel({
     } catch {
       // ignore
     }
-    await persistLiveState(false);
+    return ok;
   };
 
   const handleUploadLiveVideoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -363,7 +444,7 @@ export function LiveStudioPanel({
     try {
       const uploaded = await uploadMediaFile(file);
       setStreamUrl(uploaded.url);
-      setStatusMsg('ভিডিও আপলোড সম্পন্ন হয়েছে! এখন "লাইভ শুরু করুন" চাপুন।');
+      setStatusMsg('ভিডিও আপলোড সম্পন্ন হয়েছে! এখন "এই ভিডিওটি লাইভ হিসেবে পেইজে প্রচার করুন" চাপুন।');
       await onRefresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'ভিডিও আপলোড ব্যর্থ হয়েছে।');
@@ -456,7 +537,7 @@ export function LiveStudioPanel({
         </div>
       )}
       {errorMsg && (
-        <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-800">
+        <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-800 break-words whitespace-pre-wrap overflow-hidden">
           {errorMsg}
         </div>
       )}

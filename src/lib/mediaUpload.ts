@@ -270,6 +270,7 @@ async function parseUploadResponse(resp: Response): Promise<{
   storagePath?: string;
   mimeType?: string;
   sizeBytes?: number;
+  ephemeral?: boolean;
   error?: string;
 }> {
   const rawText = await resp.text();
@@ -278,6 +279,14 @@ async function parseUploadResponse(resp: Response): Promise<{
   } catch {
     throw new Error(`আপলোড সার্ভার ত্রুটি (${resp.status})। অনুগ্রহ করে আবার চেষ্টা করুন।`);
   }
+}
+
+function isVerifiedAuthUser(currentUser: import('firebase/auth').User | null): boolean {
+  if (!currentUser) return false;
+  if (currentUser.emailVerified) return true;
+  return Boolean(
+    currentUser.providerData?.some((p) => p?.providerId === 'google.com' && Boolean(p?.email))
+  );
 }
 
 function buildSafeStorageFileName(fileName: string, mimeType: string): string {
@@ -371,6 +380,7 @@ export async function uploadMediaFile(file: File): Promise<{
   let resolvedMime = prepared.mimeType;
   let resolvedSize = prepared.blob.size;
   let serverSaved = false;
+  let serverEphemeral = false;
   let firestoreSavedPath: string | null = null;
   let lastError: Error | null = null;
 
@@ -393,6 +403,7 @@ export async function uploadMediaFile(file: File): Promise<{
       resolvedMime = parsed.mimeType || resolvedMime;
       resolvedSize = parsed.sizeBytes || resolvedSize;
       serverSaved = true;
+      serverEphemeral = Boolean(parsed.ephemeral);
     } else {
       lastError = new Error(parsed.error || `আপলোড ত্রুটি (${resp.status})`);
     }
@@ -421,6 +432,7 @@ export async function uploadMediaFile(file: File): Promise<{
         resolvedMime = parsed.mimeType || resolvedMime;
         resolvedSize = parsed.sizeBytes || resolvedSize;
         serverSaved = true;
+        serverEphemeral = Boolean(parsed.ephemeral);
       } else {
         lastError = new Error(parsed.error || `আপলোড ত্রুটি (${resp.status})`);
       }
@@ -431,12 +443,13 @@ export async function uploadMediaFile(file: File): Promise<{
 
   // 2. Prefer Firebase Storage (5GB cloud bucket, keeps Firestore 100% free for 20+ years of news text)
   const currentUser = auth.currentUser;
+  const userVerified = isVerifiedAuthUser(currentUser);
   const finalFileName = resolvedUrl.split('/').pop() || canonicalFileName;
   const MAX_STORAGE_BYTES = 14.5 * 1024 * 1024;
   let cloudStorageUrl: string | null = null;
   let cloudStoragePath: string | null = null;
 
-  if (currentUser && currentUser.emailVerified && prepared.blob.size <= MAX_STORAGE_BYTES) {
+  if (currentUser && userVerified && prepared.blob.size <= MAX_STORAGE_BYTES) {
     try {
       const storageObjectPath = `media/${currentUser.uid}/${finalFileName}`;
       const storageRef = ref(storage, storageObjectPath);
@@ -450,8 +463,8 @@ export async function uploadMediaFile(file: File): Promise<{
     }
   }
 
-  // 3. Only write binary chunks into Firestore media_blobs when neither Cloud Storage nor Express server stored the asset
-  if (!cloudStorageUrl && !serverSaved && currentUser && currentUser.emailVerified) {
+  // 3. Persist binary chunks into Firestore media_blobs when Cloud Storage didn't store it and server disk is absent or ephemeral (e.g. Vercel /tmp)
+  if (!cloudStorageUrl && (!serverSaved || serverEphemeral) && currentUser && userVerified) {
     try {
       firestoreSavedPath = await persistBlobToFirestore(
         finalFileName,

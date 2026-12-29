@@ -244,7 +244,11 @@ export function AiNewsDeskPanel({
     try {
       await setDoc(doc(db, 'activity_logs', `log_pub_${Date.now()}`), {
         actorUid: user.uid,
-        actorEmail: user.email || '',
+        actorEmail:
+          user.email ||
+          user.providerData?.find((p) => Boolean(p?.email))?.email ||
+          portalUser?.email ||
+          'admin@somoyreport.com',
         actorRole: portalUser?.role || 'admin',
         action: 'APPROVE_AI_ARTICLE',
         targetType: 'article',
