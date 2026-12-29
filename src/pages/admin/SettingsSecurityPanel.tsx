@@ -1,5 +1,15 @@
-import React, { useEffect, useState } from 'react';
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
 import {
   ArrowDown,
   ArrowUp,
@@ -7,14 +17,17 @@ import {
   CheckCircle2,
   Facebook,
   Linkedin,
+  Plus,
   Save,
   Shield,
+  Trash2,
   Youtube,
 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
 import {
   BOOTSTRAPPED_SUPER_ADMIN_EMAILS,
   db,
+  getAdminInviteDocId,
   handleFirestoreError,
   OperationType,
 } from '../../lib/firebase';
@@ -23,6 +36,7 @@ import { formatPortalDate } from '../../lib/i18n';
 import { DEFAULT_HOMEPAGE_SECTIONS, DEFAULT_LEGAL_PAGES } from '../../lib/seedData';
 import type {
   ActivityLog,
+  AdminInvite,
   Article,
   HomepageSectionConfig,
   LegalPageContent,
@@ -59,13 +73,28 @@ export function SettingsSecurityPanel({
   activityLogs,
   onRefresh,
 }: SettingsSecurityPanelProps) {
-  const { settings, isSuperAdmin, refreshPortalData } = usePortal();
+  const { user, settings, isSuperAdmin, refreshPortalData } = usePortal();
 
   const [form, setForm] = useState<PortalSettings>(settings);
   const [selectedLegalKey, setSelectedLegalKey] = useState<LegalPageKey>('about');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [serverStats, setServerStats] = useState<{ todayVisitors: number; totalViews: number } | null>(null);
+  const [adminInvites, setAdminInvites] = useState<AdminInvite[]>([]);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<Exclude<UserRole, 'reader'>>('editor');
+  const [inviteSaving, setInviteSaving] = useState(false);
+  const [inviteMsg, setInviteMsg] = useState<string | null>(null);
+
+  const loadAdminInvites = useCallback(async () => {
+    if (!isSuperAdmin) return;
+    try {
+      const snap = await getDocs(query(collection(db, 'admin_invites'), limit(100)));
+      setAdminInvites(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdminInvite, 'id'>) })));
+    } catch {
+      // ignore if unauthorized
+    }
+  }, [isSuperAdmin]);
 
   useEffect(() => {
     setForm(settings);
@@ -77,8 +106,10 @@ export function SettingsSecurityPanel({
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => d && setServerStats(d))
         .catch(() => {});
+    } else if (mode === 'users') {
+      void loadAdminInvites();
     }
-  }, [mode]);
+  }, [mode, loadAdminInvites]);
 
   const handleSaveSettings = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -197,8 +228,46 @@ export function SettingsSecurityPanel({
   }
 
   if (mode === 'users') {
+    const handleAddAdminInvite = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!isSuperAdmin || !user) return;
+      const clean = inviteEmail.trim().toLowerCase();
+      if (!clean || !clean.includes('@')) {
+        setInviteMsg('সঠিক জিমেইল / ইমেইল ঠিকানা লিখুন।');
+        return;
+      }
+      setInviteSaving(true);
+      setInviteMsg(null);
+      try {
+        const inviteDocId = getAdminInviteDocId(clean);
+        await setDoc(doc(db, 'admin_invites', inviteDocId), {
+          email: clean,
+          role: inviteRole,
+          invitedBy: user.uid,
+          createdAt: serverTimestamp(),
+        });
+
+        const matchingUser = usersList.find((u) => (u.email || '').trim().toLowerCase() === clean);
+        if (matchingUser) {
+          await updateDoc(doc(db, 'users', matchingUser.uid), {
+            role: inviteRole,
+            status: 'active',
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        setInviteEmail('');
+        setInviteMsg(`${clean}-কে "${inviteRole}" অ্যাক্সেস দেওয়া হয়েছে।`);
+        await Promise.all([loadAdminInvites(), onRefresh()]);
+      } catch (err) {
+        setInviteMsg(err instanceof Error ? err.message : 'অ্যাক্সেস যুক্ত করতে সমস্যা হয়েছে।');
+      } finally {
+        setInviteSaving(false);
+      }
+    };
+
     return (
-      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-base font-bold text-[#0B1B36]">Admin & Editorial Users ({usersList.length})</h2>
@@ -224,9 +293,78 @@ export function SettingsSecurityPanel({
             ))}
           </div>
           <p className="text-[11px] text-emerald-900">
-            এই ইমেইলগুলো Google দিয়ে লগইন করা মাত্রই স্বয়ংক্রিয়ভাবে Super Admin অ্যাক্সেস পাবে। যদি আগে সাধারণ ইউজার হিসেবে লগইন করা থাকে, তবে নিচের তালিকা থেকে অথবা লগইন করে এক ক্লিকে রিফ্রেশ করলেই অ্যাক্সেস সক্রিয় হয়ে যাবে।
+            এই ইমেইলগুলো Google দিয়ে লগইন করা মাত্রই স্বয়ংক্রিয়ভাবে Super Admin অ্যাক্সেস পাবে। অন্য কোনো জিমেইলকে এডমিন অ্যাক্সেস দিতে নিচের ফর্ম থেকে যোগ করুন।
           </p>
         </div>
+
+        {isSuperAdmin && (
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-3">
+            <div className="text-xs font-bold text-[#0B1B36]">
+              নতুন এডমিন / এডিটর জিমেইল অনুমোদন দিন (Pre-Authorize Gmail Access)
+            </div>
+            <form onSubmit={handleAddAdminInvite} className="flex flex-col sm:flex-row gap-2 text-xs">
+              <input
+                type="email"
+                required
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="example@gmail.com"
+                className="flex-1 px-3 py-2 border border-slate-300 rounded bg-white"
+              />
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as Exclude<UserRole, 'reader'>)}
+                className="px-3 py-2 border border-slate-300 rounded bg-white"
+              >
+                <option value="super_admin">Super Admin</option>
+                <option value="editor">Editor</option>
+                <option value="news_manager">News Manager</option>
+                <option value="author">Author</option>
+                <option value="reporter">Reporter</option>
+              </select>
+              <button
+                type="submit"
+                disabled={inviteSaving}
+                className="px-4 py-2 bg-[#0B1B36] hover:bg-slate-800 text-white font-semibold rounded inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{inviteSaving ? 'Saving...' : 'Grant Access'}</span>
+              </button>
+            </form>
+            {inviteMsg && <div className="text-xs font-medium text-emerald-700">{inviteMsg}</div>}
+            {adminInvites.length > 0 && (
+              <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                  Pre-Authorized Gmail Invites ({adminInvites.length})
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {adminInvites.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="inline-flex items-center gap-2 px-2.5 py-1 bg-white border border-slate-200 rounded text-xs"
+                    >
+                      <span className="font-mono text-[#0B1B36]">{inv.email}</span>
+                      <span className="text-[10px] uppercase font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
+                        {inv.role}
+                      </span>
+                      <button
+                        type="button"
+                        title="Revoke invite"
+                        onClick={async () => {
+                          await deleteDoc(doc(db, 'admin_invites', inv.id));
+                          await loadAdminInvites();
+                        }}
+                        className="text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">

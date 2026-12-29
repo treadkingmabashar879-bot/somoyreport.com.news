@@ -46,6 +46,19 @@ service cloud.firestore {
         ];
     }
 
+    function getAdminInviteIdForToken() {
+      return 'inv_' + request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function hasMatchingAdminInvite(targetRole) {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() <= 120
+        && exists(/databases/$(database)/documents/admin_invites/$(getAdminInviteIdForToken()))
+        && get(/databases/$(database)/documents/admin_invites/$(getAdminInviteIdForToken())).data.email.lower() == request.auth.token.email.lower()
+        && get(/databases/$(database)/documents/admin_invites/$(getAdminInviteIdForToken())).data.role == targetRole;
+    }
+
     function hasUserDoc() {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
@@ -387,8 +400,9 @@ service cloud.firestore {
         isSuperAdmin() || (
           isOwner(userId) &&
           incoming().uid == request.auth.uid &&
-          incoming().email == request.auth.token.email &&
-          incoming().role == 'reader' &&
+          request.auth.token.email is string &&
+          incoming().email.lower() == request.auth.token.email.lower() &&
+          (incoming().role == 'reader' || hasMatchingAdminInvite(incoming().role)) &&
           incoming().status == 'active' &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time
@@ -400,10 +414,18 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isSuperAdmin() || (
             isOwner(userId) &&
-            incoming().role == existing().role &&
             incoming().status == existing().status &&
-            incoming().email == existing().email &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+            incoming().email == existing().email && (
+              (
+                incoming().role == existing().role &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+              ) || (
+                existing().status == 'active' &&
+                existing().role == 'reader' &&
+                hasMatchingAdminInvite(incoming().role) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'photoURL', 'updatedAt'])
+              )
+            )
           )
         );
       allow delete: if isValidId(userId) && isSuperAdmin();
@@ -411,7 +433,7 @@ service cloud.firestore {
 
     match /admin_invites/{inviteId} {
       allow get: if isValidId(inviteId) && (isSuperAdmin() || (isVerifiedUser() && request.auth.token.email is string && existing().email.lower() == request.auth.token.email.lower()));
-      allow list: if isSuperAdmin() || (isVerifiedUser() && request.auth.token.email is string && existing().email.lower() == request.auth.token.email.lower());
+      allow list: if isSuperAdmin() || (isVerifiedUser() && request.auth.token.email is string && (existing().email == request.auth.token.email || existing().email == request.auth.token.email.lower()));
       allow create: if isValidId(inviteId) && isSuperAdmin() && isValidAdminInvite(incoming()) &&
         incoming().invitedBy == request.auth.uid && incoming().createdAt == request.time;
       allow update: if isValidId(inviteId) && isSuperAdmin() && isValidAdminInvite(incoming());

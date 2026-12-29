@@ -70,15 +70,19 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           runtimeCaching: [
             {
-              urlPattern: /\/version\.json(\?.*)?$/i,
+              urlPattern: ({url}) =>
+                url.pathname === '/version.json' ||
+                url.pathname.startsWith('/api/') ||
+                url.pathname.startsWith('/__/'),
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^\/api\//i,
-              handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: ({request}) => request.mode === 'navigate',
+              urlPattern: ({request, url}) =>
+                request.mode === 'navigate' &&
+                !url.pathname.startsWith('/__/') &&
+                !url.pathname.startsWith('/api/') &&
+                !url.pathname.startsWith('/uploads/') &&
+                url.pathname !== '/version.json',
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'pages-cache',

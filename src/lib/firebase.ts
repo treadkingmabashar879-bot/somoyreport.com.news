@@ -34,7 +34,14 @@ export const auth = getAuth(app);
 export const storage = getStorage(app);
 
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function getAdminInviteDocId(email: string): string {
+  const clean = (email || '').trim().toLowerCase();
+  return `inv_${clean.replace(/[^a-z0-9]/g, '_')}`.slice(0, 128);
+}
 
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'treadkingmabashar879@gmail.com';
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAILS = [

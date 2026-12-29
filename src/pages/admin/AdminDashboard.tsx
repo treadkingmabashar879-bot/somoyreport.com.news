@@ -152,6 +152,7 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
     user,
     portalUser,
     authReady,
+    profileSyncing,
     signingIn,
     authError,
     isStaff,
@@ -586,6 +587,16 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
                   Open Firebase Console → Authorized Domains
                 </a>
               )}
+              {authError.isIframeBlocked && typeof window !== 'undefined' && (
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block font-semibold underline text-red-900"
+                >
+                  নতুন ট্যাবে খুলুন (Open in New Tab) →
+                </a>
+              )}
             </div>
           )}
 
@@ -616,6 +627,14 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
             ← Return to Public News Portal
           </button>
         </div>
+      </div>
+    );
+  }
+
+  if (profileSyncing && !isStaff) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 text-sm text-slate-600">
+        এডমিন পারমিশন যাচাই করা হচ্ছে...
       </div>
     );
   }

@@ -307,7 +307,16 @@ export function Header({ currentPath, onNavigate }: HeaderProps) {
                 >
                   Firebase Authorized Domains
                 </a>
-              ) : (
+              ) : authError.isIframeBlocked && typeof window !== 'undefined' ? (
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold underline"
+                >
+                  নতুন ট্যাবে খুলুন (Open in New Tab)
+                </a>
+              ) : !authError.isInAppBrowser ? (
                 <button
                   type="button"
                   onClick={() => signInWithGoogleRedirect()}
@@ -315,7 +324,7 @@ export function Header({ currentPath, onNavigate }: HeaderProps) {
                 >
                   Redirect দিয়ে চেষ্টা করুন
                 </button>
-              )}
+              ) : null}
             </div>
             <button
               type="button"

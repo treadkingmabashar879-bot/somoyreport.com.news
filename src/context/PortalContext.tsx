@@ -24,6 +24,7 @@ import {
 import {
   auth,
   db,
+  getAdminInviteDocId,
   googleProvider,
   handleFirestoreError,
   isBootstrappedSuperAdminEmail,
@@ -32,6 +33,7 @@ import {
 import { mergeWithStandardCategories } from '../lib/categories';
 import { DEFAULT_PORTAL_SETTINGS } from '../lib/seedData';
 import type {
+  AdminInvite,
   Advertisement,
   Author,
   Category,
@@ -49,12 +51,16 @@ export interface AuthErrorState {
   message: string;
   isUnauthorizedDomain: boolean;
   hostname: string;
+  isInAppBrowser?: boolean;
+  isIframeBlocked?: boolean;
+  isThirdPartyCookieBlocked?: boolean;
 }
 
 interface PortalContextValue {
   user: User | null;
   portalUser: PortalUser | null;
   authReady: boolean;
+  profileSyncing: boolean;
   signingIn: boolean;
   authError: AuthErrorState | null;
   clearAuthError: () => void;
@@ -78,12 +84,77 @@ interface PortalContextValue {
   refreshPortalData: () => Promise<void>;
 }
 
+const REDIRECT_PENDING_KEY = 'sr_google_redirect_pending_at';
+
+function markPendingRedirect() {
+  const now = String(Date.now());
+  try {
+    window.sessionStorage.setItem(REDIRECT_PENDING_KEY, now);
+  } catch {
+    // ignore storage restriction
+  }
+  try {
+    window.localStorage.setItem(REDIRECT_PENDING_KEY, now);
+  } catch {
+    // ignore storage restriction
+  }
+}
+
+function consumeRecentPendingRedirect(): boolean {
+  let raw = '';
+  try {
+    raw = window.sessionStorage.getItem(REDIRECT_PENDING_KEY) || '';
+    window.sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    if (!raw) {
+      raw = window.localStorage.getItem(REDIRECT_PENDING_KEY) || '';
+    }
+    window.localStorage.removeItem(REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore
+  }
+  const ts = Number(raw);
+  return Number.isFinite(ts) && ts > 0 && Date.now() - ts < 5 * 60 * 1000;
+}
+
+function clearPendingRedirect() {
+  try {
+    window.sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    window.localStorage.removeItem(REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function detectInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|MicroMessenger|wv\b/i.test(ua);
+}
+
+function detectInsideIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 const PortalContext = createContext<PortalContextValue | null>(null);
 
 export function PortalProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [portalUser, setPortalUser] = useState<PortalUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [profileSyncing, setProfileSyncing] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<AuthErrorState | null>(null);
   const signingInRef = useRef(false);
@@ -134,108 +205,209 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     );
   }, []);
 
-  const syncUserProfile = useCallback(async (firebaseUser: User) => {
-    const userRef = doc(db, 'users', firebaseUser.uid);
-    const rawEmail = resolveFirebaseUserEmail(firebaseUser).trim();
-    const cleanEmail = rawEmail.toLowerCase();
-    const isVerified = hasVerifiedGoogleAccount(firebaseUser);
-    const isBootstrapAdmin =
-      isBootstrappedSuperAdminEmail(cleanEmail) &&
-      isVerified;
+  const lookupInvitedRole = useCallback(
+    async (cleanEmail: string, rawEmail: string): Promise<Exclude<UserRole, 'reader'> | null> => {
+      if (!cleanEmail) return null;
+      const validRoles = new Set<Exclude<UserRole, 'reader'>>([
+        'super_admin',
+        'editor',
+        'news_manager',
+        'author',
+        'reporter',
+      ]);
 
-    const safeDisplayName = (
-      firebaseUser.displayName ||
-      cleanEmail.split('@')[0] ||
-      'Super Admin'
-    ).slice(0, 120);
-    const safePhotoUrl = (firebaseUser.photoURL || '').slice(0, 500);
+      try {
+        const directSnap = await getDoc(doc(db, 'admin_invites', getAdminInviteDocId(cleanEmail))).catch(
+          () => null
+        );
+        if (directSnap && directSnap.exists()) {
+          const data = directSnap.data() as Partial<AdminInvite>;
+          if (data.role && validRoles.has(data.role)) return data.role;
+        }
 
-    if (isBootstrapAdmin) {
-      setPortalUser((prev) => ({
-        uid: firebaseUser.uid,
-        email: cleanEmail || rawEmail,
-        displayName: safeDisplayName || prev?.displayName || 'Super Admin',
-        photoURL: safePhotoUrl || prev?.photoURL || '',
-        role: 'super_admin',
-        status: 'active',
-      }));
-    }
+        const qLower = await getDocs(
+          query(collection(db, 'admin_invites'), where('email', '==', cleanEmail), limit(1))
+        ).catch(() => null);
+        if (qLower && !qLower.empty) {
+          const data = qLower.docs[0].data() as Partial<AdminInvite>;
+          if (data.role && validRoles.has(data.role)) return data.role;
+        }
 
-    try {
-      const snap = await getDoc(userRef);
-      if (snap.exists()) {
-        const existingData = snap.data() as PortalUser;
-        if (isBootstrapAdmin) {
-          if (
-            existingData.role !== 'super_admin' ||
-            existingData.status !== 'active' ||
-            (cleanEmail && (existingData.email || '').trim().toLowerCase() !== cleanEmail)
-          ) {
-            await updateDoc(userRef, {
+        if (rawEmail && rawEmail !== cleanEmail) {
+          const qRaw = await getDocs(
+            query(collection(db, 'admin_invites'), where('email', '==', rawEmail), limit(1))
+          ).catch(() => null);
+          if (qRaw && !qRaw.empty) {
+            const data = qRaw.docs[0].data() as Partial<AdminInvite>;
+            if (data.role && validRoles.has(data.role)) return data.role;
+          }
+        }
+      } catch {
+        // ignore lookup failures
+      }
+      return null;
+    },
+    []
+  );
+
+  const syncUserProfile = useCallback(
+    async (firebaseUser: User) => {
+      setProfileSyncing(true);
+      const userRef = doc(db, 'users', firebaseUser.uid);
+      const rawEmail = resolveFirebaseUserEmail(firebaseUser).trim();
+      const cleanEmail = rawEmail.toLowerCase();
+      const isVerified = hasVerifiedGoogleAccount(firebaseUser);
+      const isBootstrapAdmin = isBootstrappedSuperAdminEmail(cleanEmail) && isVerified;
+
+      const safeDisplayName = (
+        firebaseUser.displayName ||
+        cleanEmail.split('@')[0] ||
+        'Portal User'
+      ).slice(0, 120);
+      const safePhotoUrl = (firebaseUser.photoURL || '').slice(0, 500);
+
+      if (isBootstrapAdmin) {
+        setPortalUser((prev) => ({
+          uid: firebaseUser.uid,
+          email: cleanEmail || rawEmail,
+          displayName: safeDisplayName || prev?.displayName || 'Super Admin',
+          photoURL: safePhotoUrl || prev?.photoURL || '',
+          role: 'super_admin',
+          status: 'active',
+        }));
+      }
+
+      const invitedRole =
+        !isBootstrapAdmin && isVerified && cleanEmail
+          ? await lookupInvitedRole(cleanEmail, rawEmail)
+          : null;
+
+      try {
+        const snap = await getDoc(userRef);
+        if (snap.exists()) {
+          const existingData = snap.data() as PortalUser;
+          if (isBootstrapAdmin) {
+            if (
+              existingData.role !== 'super_admin' ||
+              existingData.status !== 'active' ||
+              (cleanEmail && (existingData.email || '').trim().toLowerCase() !== cleanEmail)
+            ) {
+              await updateDoc(userRef, {
+                email: cleanEmail || existingData.email,
+                displayName: (firebaseUser.displayName || existingData.displayName || safeDisplayName).slice(
+                  0,
+                  120
+                ),
+                photoURL: (firebaseUser.photoURL || existingData.photoURL || '').slice(0, 500),
+                role: 'super_admin',
+                status: 'active',
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+            }
+            setPortalUser({
+              ...existingData,
               email: cleanEmail || existingData.email,
-              displayName: (firebaseUser.displayName || existingData.displayName || safeDisplayName).slice(0, 120),
-              photoURL: (firebaseUser.photoURL || existingData.photoURL || '').slice(0, 500),
               role: 'super_admin',
               status: 'active',
-              updatedAt: serverTimestamp(),
             });
+          } else if (
+            invitedRole &&
+            existingData.status !== 'suspended' &&
+            existingData.role !== invitedRole
+          ) {
+            let effectiveRole: UserRole = existingData.role;
+            if (existingData.role === 'reader') {
+              try {
+                await updateDoc(userRef, {
+                  role: invitedRole,
+                  displayName: (firebaseUser.displayName || existingData.displayName || safeDisplayName).slice(
+                    0,
+                    120
+                  ),
+                  photoURL: (firebaseUser.photoURL || existingData.photoURL || '').slice(0, 500),
+                  updatedAt: serverTimestamp(),
+                });
+                effectiveRole = invitedRole;
+              } catch (upgradeErr) {
+                console.warn('Could not upgrade invited role in users doc:', upgradeErr);
+              }
+            }
+            setPortalUser({
+              ...existingData,
+              role: effectiveRole,
+            });
+          } else {
+            setPortalUser(existingData);
           }
+
+          const effectiveStaffRole = isBootstrapAdmin
+            ? 'super_admin'
+            : invitedRole && existingData.role === 'reader'
+            ? invitedRole
+            : existingData.role;
+          if (effectiveStaffRole !== 'reader' && existingData.status !== 'suspended') {
+            const logId = `login_${firebaseUser.uid}_${Date.now()}`;
+            await setDoc(doc(db, 'activity_logs', logId), {
+              actorUid: firebaseUser.uid,
+              actorEmail: cleanEmail || rawEmail,
+              actorRole: effectiveStaffRole,
+              action: 'ADMIN_LOGIN',
+              targetType: 'session',
+              targetId: firebaseUser.uid,
+              details: 'Signed in via Google Authentication',
+              createdAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+          return;
+        }
+
+        const assignedRole: UserRole = isBootstrapAdmin
+          ? 'super_admin'
+          : invitedRole || 'reader';
+        const newUserDoc: Record<string, unknown> = {
+          uid: firebaseUser.uid,
+          email: cleanEmail || rawEmail,
+          displayName: safeDisplayName,
+          photoURL: safePhotoUrl,
+          role: assignedRole,
+          status: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+
+        await setDoc(userRef, newUserDoc);
+        setPortalUser({
+          uid: firebaseUser.uid,
+          email: String(newUserDoc.email),
+          displayName: String(newUserDoc.displayName),
+          photoURL: String(newUserDoc.photoURL),
+          role: assignedRole,
+          status: 'active',
+        });
+      } catch (error) {
+        if (isBootstrapAdmin) {
+          console.warn('Bootstrapped Super Admin profile sync deferred:', error);
+          return;
+        }
+        if (invitedRole) {
           setPortalUser({
-            ...existingData,
-            email: cleanEmail || existingData.email,
-            role: 'super_admin',
+            uid: firebaseUser.uid,
+            email: cleanEmail || rawEmail,
+            displayName: safeDisplayName,
+            photoURL: safePhotoUrl,
+            role: invitedRole,
             status: 'active',
           });
-        } else {
-          setPortalUser(existingData);
+          console.warn('Invited admin profile sync deferred:', error);
+          return;
         }
-
-        // Record login activity for staff (non-blocking)
-        if (isBootstrapAdmin || existingData.role !== 'reader') {
-          const logId = `login_${firebaseUser.uid}_${Date.now()}`;
-          await setDoc(doc(db, 'activity_logs', logId), {
-            actorUid: firebaseUser.uid,
-            actorEmail: cleanEmail || rawEmail,
-            actorRole: isBootstrapAdmin ? 'super_admin' : existingData.role,
-            action: 'ADMIN_LOGIN',
-            targetType: 'session',
-            targetId: firebaseUser.uid,
-            details: 'Signed in via Google Authentication',
-            createdAt: serverTimestamp(),
-          }).catch(() => {});
-        }
-        return;
+        handleFirestoreError(error, OperationType.WRITE, `users/${firebaseUser.uid}`);
+      } finally {
+        setProfileSyncing(false);
       }
-
-      const assignedRole: UserRole = isBootstrapAdmin ? 'super_admin' : 'reader';
-      const newUserDoc: Record<string, unknown> = {
-        uid: firebaseUser.uid,
-        email: cleanEmail || rawEmail,
-        displayName: safeDisplayName,
-        photoURL: safePhotoUrl,
-        role: assignedRole,
-        status: 'active',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-
-      await setDoc(userRef, newUserDoc);
-      setPortalUser({
-        uid: firebaseUser.uid,
-        email: String(newUserDoc.email),
-        displayName: String(newUserDoc.displayName),
-        photoURL: String(newUserDoc.photoURL),
-        role: assignedRole,
-        status: 'active',
-      });
-    } catch (error) {
-      if (isBootstrapAdmin) {
-        console.warn('Bootstrapped Super Admin profile sync deferred:', error);
-        return;
-      }
-      handleFirestoreError(error, OperationType.WRITE, `users/${firebaseUser.uid}`);
-    }
-  }, [resolveFirebaseUserEmail, hasVerifiedGoogleAccount]);
+    },
+    [resolveFirebaseUserEmail, hasVerifiedGoogleAccount, lookupInvitedRole]
+  );
 
   const formatAuthError = useCallback((error: unknown): AuthErrorState => {
     const code =
@@ -245,13 +417,18 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
     const isUnauthorizedDomain = code === 'auth/unauthorized-domain';
 
-    let message = 'Google লগইন সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।';
+    let message = 'Google লগইন সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
     if (isUnauthorizedDomain) {
       message = `এই ডোমেইনটি (${hostname}) Firebase Authentication-এ অনুমোদিত নয়। Firebase Console → Authentication → Settings → Authorized domains-এ "${hostname}" যোগ করুন।`;
     } else if (code === 'auth/popup-blocked') {
-      message = 'ব্রাউজার পপআপ ব্লক করেছে। Redirect লগইন ব্যবহার করুন অথবা পপআপ অনুমতি দিন।';
+      message = 'ব্রাউজার লগইন পপআপ ব্লক করেছে। নিচের "Redirect দিয়ে লগইন করুন" বাটনে ক্লিক করুন অথবা পপআপ অনুমতি দিন।';
+    } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      message =
+        'লগইন পপআপটি সম্পূর্ণ হওয়ার আগেই বন্ধ হয়ে গেছে (অথবা PWA/ব্রাউজার পপআপ আটকে দিয়েছে)। আবার চেষ্টা করুন অথবা "Redirect দিয়ে লগইন করুন" ব্যবহার করুন।';
+    } else if (code === 'auth/operation-not-supported-in-this-environment' || code === 'auth/web-storage-unsupported') {
+      message = 'এই ইন-অ্যাপ বা প্রাইভেট ব্রাউজারে কুকি/স্টোরেজ সীমাবদ্ধ। অনুগ্রহ করে Chrome বা Safari ব্রাউজারে খুলে লগইন করুন।';
     } else if (code === 'auth/network-request-failed') {
-      message = 'ইন্টারনেট বা Firebase সার্ভারের সাথে সংযোগ পাওয়া যাচ্ছে না।';
+      message = 'ইন্টারনেট বা Google/Firebase সার্ভারের সাথে সংযোগ পাওয়া যাচ্ছে না।';
     } else if (error instanceof Error && error.message) {
       message = error.message;
     }
@@ -260,31 +437,77 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    getRedirectResult(auth).catch((err) => {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      if (code && code !== 'auth/popup-closed-by-user') {
-        setAuthError(formatAuthError(err));
+    let active = true;
+    let redirectResolved = false;
+
+    const initAuth = async () => {
+      try {
+        const redirectCred = await getRedirectResult(auth);
+        if (!active) return;
+        if (redirectCred?.user) {
+          clearPendingRedirect();
+          setUser(redirectCred.user);
+          setAuthError(null);
+          await syncUserProfile(redirectCred.user).catch((err) => {
+            console.error('Failed syncing redirect user profile:', err);
+          });
+        } else {
+          const hadPendingRedirect = consumeRecentPendingRedirect();
+          if (hadPendingRedirect && !auth.currentUser) {
+            setAuthError({
+              code: 'auth/redirect-blocked-cookies',
+              message:
+                'এই ব্রাউজার বা PWA অ্যাপে তৃতীয়-পক্ষের কুকি ব্লক থাকায় Redirect লগইন সম্পন্ন হয়নি। অনুগ্রহ করে উপরের "Sign in with Google" পপআপ বাটন চাপুন অথবা Chrome/Safari ব্রাউজারে খুলে লগইন করুন।',
+              isUnauthorizedDomain: false,
+              hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+              isThirdPartyCookieBlocked: true,
+            });
+          }
+        }
+      } catch (err) {
+        if (!active) return;
+        clearPendingRedirect();
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (code) {
+          setAuthError(formatAuthError(err));
+        }
+      } finally {
+        redirectResolved = true;
+        if (active && auth.currentUser === null) {
+          setAuthReady(true);
+        }
       }
-    });
+    };
+
+    void initAuth();
 
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
       setUser(firebaseUser);
       if (firebaseUser) {
+        clearPendingRedirect();
         setAuthError(null);
         try {
           await syncUserProfile(firebaseUser);
         } catch (err) {
           console.error('Failed syncing user profile:', err);
         }
+        if (active) setAuthReady(true);
       } else {
         setPortalUser(null);
+        if (redirectResolved && active) {
+          setAuthReady(true);
+        }
       }
-      setAuthReady(true);
     });
-    return unsub;
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [syncUserProfile, formatAuthError]);
 
   const refreshPortalData = useCallback(async () => {
@@ -378,12 +601,37 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogleRedirect = useCallback(async () => {
     if (signingInRef.current) return;
+    if (detectInAppBrowser()) {
+      setAuthError({
+        code: 'auth/in-app-browser',
+        message:
+          'Facebook/Messenger/WhatsApp ইন-অ্যাপ ব্রাউজার থেকে Google লগইন অনুমোদিত নয়। অনুগ্রহ করে উপরের মেনু (⋮) থেকে "Open in Chrome / Safari"-তে খুলে লগইন করুন।',
+        isUnauthorizedDomain: false,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+        isInAppBrowser: true,
+      });
+      return;
+    }
+    if (detectInsideIframe()) {
+      setAuthError({
+        code: 'auth/iframe-redirect-blocked',
+        message:
+          'প্রিভিউ ফ্রেমের ভেতরে Redirect লগইন অনুমোদিত নয়। অনুগ্রহ করে নতুন ট্যাবে (Open in New Tab) খুলে লগইন করুন।',
+        isUnauthorizedDomain: false,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+        isIframeBlocked: true,
+      });
+      return;
+    }
+
     signingInRef.current = true;
     setSigningIn(true);
     setAuthError(null);
+    markPendingRedirect();
     try {
       await signInWithRedirect(auth, googleProvider);
     } catch (error) {
+      clearPendingRedirect();
       setAuthError(formatAuthError(error));
       setSigningIn(false);
       signingInRef.current = false;
@@ -392,33 +640,72 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogle = useCallback(async () => {
     if (signingInRef.current) return;
+    if (detectInAppBrowser()) {
+      setAuthError({
+        code: 'auth/in-app-browser',
+        message:
+          'Facebook/Messenger/WhatsApp ইন-অ্যাপ ব্রাউজার থেকে Google লগইন অনুমোদিত নয়। অনুগ্রহ করে উপরের মেনু (⋮) থেকে "Open in Chrome / Safari"-তে খুলে লগইন করুন।',
+        isUnauthorizedDomain: false,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+        isInAppBrowser: true,
+      });
+      return;
+    }
+
     signingInRef.current = true;
     setSigningIn(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred?.user) {
+        setUser(cred.user);
+        await syncUserProfile(cred.user).catch((err) => {
+          console.error('Failed syncing popup user profile:', err);
+        });
+      }
     } catch (error) {
+      if (auth.currentUser) {
+        setUser(auth.currentUser);
+        await syncUserProfile(auth.currentUser).catch(() => {});
+        return;
+      }
+
       const code =
         typeof error === 'object' && error !== null && 'code' in error
           ? String((error as { code?: unknown }).code || '')
           : '';
+
       if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          setAuthError(formatAuthError(redirectErr));
+        if (detectInsideIframe()) {
+          setAuthError({
+            code,
+            message:
+              'এই প্রিভিউ ফ্রেমে ব্রাউজার পপআপ ব্লক করেছে। অনুগ্রহ করে "Open in New Tab"-এ খুলে লগইন করুন অথবা পপআপ অনুমতি দিন।',
+            isUnauthorizedDomain: false,
+            hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+            isIframeBlocked: true,
+          });
+        } else {
+          try {
+            markPendingRedirect();
+            await signInWithRedirect(auth, googleProvider);
+            return;
+          } catch (redirectErr) {
+            clearPendingRedirect();
+            setAuthError(formatAuthError(redirectErr));
+          }
         }
-      } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+      } else {
         setAuthError(formatAuthError(error));
       }
     } finally {
       setSigningIn(false);
       signingInRef.current = false;
     }
-  }, [formatAuthError]);
+  }, [formatAuthError, syncUserProfile]);
 
   const signOutUser = useCallback(async () => {
+    clearPendingRedirect();
     await signOut(auth);
     setPortalUser(null);
     setAuthError(null);
@@ -429,7 +716,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     if (!current) return;
     await current.reload().catch(() => {});
     await current.getIdToken(true).catch(() => {});
-    await syncUserProfile(current);
+    try {
+      await syncUserProfile(current);
+    } catch (err) {
+      console.error('Failed refreshing auth profile:', err);
+    }
   }, [syncUserProfile]);
 
   const role = portalUser?.role;
@@ -437,8 +728,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const isSuperAdmin =
     Boolean(hasVerifiedGoogleAccount(user) && isBootstrappedSuperAdminEmail(resolvedEmail)) ||
     (role === 'super_admin' && portalUser?.status !== 'suspended');
-  const isAdmin = isSuperAdmin || ((role === 'editor' || role === 'news_manager') && portalUser?.status !== 'suspended');
-  const isStaff = isAdmin || ((role === 'author' || role === 'reporter') && portalUser?.status !== 'suspended');
+  const isAdmin =
+    isSuperAdmin || ((role === 'editor' || role === 'news_manager') && portalUser?.status !== 'suspended');
+  const isStaff =
+    isAdmin || ((role === 'author' || role === 'reporter') && portalUser?.status !== 'suspended');
 
   return (
     <PortalContext.Provider
@@ -446,6 +739,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         user,
         portalUser,
         authReady,
+        profileSyncing,
         signingIn,
         authError,
         clearAuthError,
