@@ -387,7 +387,7 @@ export function SettingsSecurityPanel({
 
     for (const [bootUid, bootEmail] of Object.entries(BOOTSTRAPPED_UID_EMAIL_MAP)) {
       const cleanBootEmail = bootEmail.trim().toLowerCase();
-      if (!registeredByUid.has(bootUid)) {
+      if (!registeredByUid.has(bootUid) && !registeredByEmail.has(cleanBootEmail)) {
         const synthetic: PortalUser = {
           uid: bootUid,
           email: cleanBootEmail,
@@ -565,7 +565,7 @@ export function SettingsSecurityPanel({
                   required
                   value={grantUid}
                   onChange={(e) => setGrantUid(e.target.value)}
-                  placeholder="User UID (যেমন: UVTS9B7el...)"
+                  placeholder="User UID পেস্ট করুন (যেমন: UVTS9B7eIY...)"
                   className="flex-1 px-3 py-2 border border-slate-300 rounded bg-white font-mono"
                 />
                 <select

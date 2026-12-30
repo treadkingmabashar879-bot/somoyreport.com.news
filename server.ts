@@ -531,8 +531,12 @@ const SERVER_BOOTSTRAPPED_ADMIN_EMAILS = new Set([
 
 const SERVER_BOOTSTRAPPED_ADMIN_UIDS = new Set([
   'j4mF7mgAlPS5S9Se5Q3ID6Qds9w2',
+  'UVTS9B7eIYRu4BLdsZr7vj8jEs83',
   'UVTS9B7elYRu4BLdsZr7vj8jEs83',
   'VR7OmFApVISiSwSgmkGrlTxoyCJ3',
+  'VR7OmFApVISiSwSgmkGrITxoyCJ3',
+  'VR7OmFApVlSiSwSgmkGrlTxoyCJ3',
+  'VR7OmFApVlSiSwSgmkGrITxoyCJ3',
 ]);
 
 async function verifyFirebaseAdminFromRequest(

@@ -289,7 +289,7 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
 
             for (const [bootUid, bootEmail] of Object.entries(BOOTSTRAPPED_UID_EMAIL_MAP)) {
               const cleanBootEmail = bootEmail.trim().toLowerCase();
-              if (!existingByUid.has(bootUid)) {
+              if (!existingByUid.has(bootUid) && !existingByEmail.has(cleanBootEmail)) {
                 const newDocData: PortalUser = {
                   uid: bootUid,
                   email: cleanBootEmail,

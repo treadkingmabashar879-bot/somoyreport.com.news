@@ -24,7 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   extractVideoPosterFile,
   isSupportedImageFile,
@@ -60,7 +60,7 @@ export function SliderManagerPanel({
   onEditArticle,
   onNavigatePublic,
 }: SliderManagerPanelProps) {
-  const { user, portalUser, isAdmin } = usePortal();
+  const { user, portalUser, isAdmin, refreshAuthProfile } = usePortal();
 
   const [headlineBn, setHeadlineBn] = useState('');
   const [headlineEn, setHeadlineEn] = useState('');
@@ -277,49 +277,63 @@ export function SliderManagerPanel({
         publishedYear,
       });
 
-      await setDoc(doc(db, 'articles', articleId), {
-        slug: finalSlug,
-        headlineBn: clampText(bnText, 300),
-        headlineEn: clampText(enText, 300),
-        subheadlineBn: '',
-        subheadlineEn: '',
-        summaryBn: clampText(summaryText, 1000),
-        summaryEn: clampText(enText || summaryText, 1000),
-        contentBn: bnText ? `<p>${bnText}</p>${summaryBn.trim() ? `<p>${summaryBn.trim()}</p>` : ''}` : '',
-        contentEn: enText ? `<p>${enText}</p>` : '',
-        featuredImage: clampText(featuredImage.trim(), 1000),
-        imageCaption: clampText(bnText || enText, 400),
-        imageCredit: '',
-        categorySlug: safeCategorySlug,
-        subcategorySlug: '',
-        tags: [EDITORIAL_SLIDER_TAG],
-        authorId: safeAuthorId,
-        authorName: clampText(authorName, 120),
-        authorAvatar: clampText(selectedAuthor?.avatarUrl || '', 500),
-        sourceAttribution: SLIDER_DESK_ATTRIBUTION,
-        language: bnText && enText ? 'both' : bnText ? 'bn' : 'en',
-        seoTitle: clampText(enText || bnText, 180),
-        seoDescription: clampText(summaryText, 400),
-        seoKeywords: '',
-        isFeatured: true,
-        isBreaking,
-        commentsEnabled: true,
-        homepagePlacement: 'hero',
-        status: 'published',
-        workflowStage: 'published',
-        readingTime: 1,
-        viewsCount: 0,
-        correctionNotice: '',
-        formatType: hasVideo ? 'video' : 'article',
-        videoUrl: clampText(cleanVideo, 1000),
-        galleryImages: [],
-        publishedYear,
-        searchTokens,
-        createdBy: user.uid,
-        publishedAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const writeSliderArticle = () =>
+        setDoc(doc(db, 'articles', articleId), {
+          slug: finalSlug,
+          headlineBn: clampText(bnText, 300),
+          headlineEn: clampText(enText, 300),
+          subheadlineBn: '',
+          subheadlineEn: '',
+          summaryBn: clampText(summaryText, 1000),
+          summaryEn: clampText(enText || summaryText, 1000),
+          contentBn: bnText ? `<p>${bnText}</p>${summaryBn.trim() ? `<p>${summaryBn.trim()}</p>` : ''}` : '',
+          contentEn: enText ? `<p>${enText}</p>` : '',
+          featuredImage: clampText(featuredImage.trim(), 1000),
+          imageCaption: clampText(bnText || enText, 400),
+          imageCredit: '',
+          categorySlug: safeCategorySlug,
+          subcategorySlug: '',
+          tags: [EDITORIAL_SLIDER_TAG],
+          authorId: safeAuthorId,
+          authorName: clampText(authorName, 120),
+          authorAvatar: clampText(selectedAuthor?.avatarUrl || '', 500),
+          sourceAttribution: SLIDER_DESK_ATTRIBUTION,
+          language: bnText && enText ? 'both' : bnText ? 'bn' : 'en',
+          seoTitle: clampText(enText || bnText, 180),
+          seoDescription: clampText(summaryText, 400),
+          seoKeywords: '',
+          isFeatured: true,
+          isBreaking,
+          commentsEnabled: true,
+          homepagePlacement: 'hero',
+          status: 'published',
+          workflowStage: 'published',
+          readingTime: 1,
+          viewsCount: 0,
+          correctionNotice: '',
+          formatType: hasVideo ? 'video' : 'article',
+          videoUrl: clampText(cleanVideo, 1000),
+          galleryImages: [],
+          publishedYear,
+          searchTokens,
+          createdBy: auth.currentUser?.uid || user.uid,
+          publishedAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+      try {
+        await writeSliderArticle();
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : String(firstErr).toLowerCase();
+        if ((msg.includes('permission') || msg.includes('insufficient')) && auth.currentUser) {
+          await auth.currentUser.getIdToken(true).catch(() => {});
+          await refreshAuthProfile().catch(() => {});
+          await writeSliderArticle();
+        } else {
+          throw firstErr;
+        }
+      }
 
       setHeadlineBn('');
       setHeadlineEn('');

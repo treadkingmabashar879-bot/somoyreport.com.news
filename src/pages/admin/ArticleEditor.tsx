@@ -416,7 +416,7 @@ export function ArticleEditor({
       status: finalStatus,
       workflowStage: finalStatus === 'published' ? 'published' : workflowStage,
       readingTime,
-      viewsCount: existingArticle?.viewsCount ?? 0,
+      viewsCount: Math.max(0, Number(existingArticle?.viewsCount ?? 0) || 0),
       correctionNotice: clampText(correctionNotice, 600),
       formatType,
       videoUrl: clampText(videoUrl, 1000),

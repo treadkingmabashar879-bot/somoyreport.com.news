@@ -115,10 +115,18 @@ export const BOOTSTRAPPED_SUPER_ADMIN_EMAILS = [
 export const BOOTSTRAPPED_UID_EMAIL_MAP: Record<string, string> = {
   j4mF7mgAlPS5S9Se5Q3ID6Qds9w2: 'treadkingmabashar879@gmail.com',
   VR7OmFApVISiSwSgmkGrlTxoyCJ3: 'mahmudreaz43@gmail.com',
-  UVTS9B7elYRu4BLdsZr7vj8jEs83: 'somoyreport.news@gmail.com',
+  UVTS9B7eIYRu4BLdsZr7vj8jEs83: 'somoyreport.news@gmail.com',
 };
 
-export const BOOTSTRAPPED_SUPER_ADMIN_UIDS = Object.keys(BOOTSTRAPPED_UID_EMAIL_MAP);
+export const BOOTSTRAPPED_UID_ALIAS_EMAIL_MAP: Record<string, string> = {
+  ...BOOTSTRAPPED_UID_EMAIL_MAP,
+  UVTS9B7elYRu4BLdsZr7vj8jEs83: 'somoyreport.news@gmail.com',
+  VR7OmFApVISiSwSgmkGrITxoyCJ3: 'mahmudreaz43@gmail.com',
+  VR7OmFApVlSiSwSgmkGrlTxoyCJ3: 'mahmudreaz43@gmail.com',
+  VR7OmFApVlSiSwSgmkGrITxoyCJ3: 'mahmudreaz43@gmail.com',
+};
+
+export const BOOTSTRAPPED_SUPER_ADMIN_UIDS = Object.keys(BOOTSTRAPPED_UID_ALIAS_EMAIL_MAP);
 
 export function isBootstrappedSuperAdminEmail(email?: string | null): boolean {
   const clean = (email || '').trim().toLowerCase();

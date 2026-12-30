@@ -23,7 +23,7 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
-  BOOTSTRAPPED_UID_EMAIL_MAP,
+  BOOTSTRAPPED_UID_ALIAS_EMAIL_MAP,
   db,
   ensureOptimalAuthDomain,
   getAdminInviteDocId,
@@ -218,7 +218,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     if (firebaseUser.email) return firebaseUser.email;
     const fromProvider = firebaseUser.providerData?.find((p) => Boolean(p?.email))?.email;
     if (fromProvider) return fromProvider;
-    return BOOTSTRAPPED_UID_EMAIL_MAP[firebaseUser.uid] || '';
+    return BOOTSTRAPPED_UID_ALIAS_EMAIL_MAP[firebaseUser.uid] || '';
   }, []);
 
   const hasVerifiedGoogleAccount = useCallback((firebaseUser: User | null | undefined): boolean => {
@@ -439,20 +439,32 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           status: 'active',
         });
       } catch (error) {
-        if (isBootstrapAdmin) {
-          console.warn('Bootstrapped Super Admin profile sync deferred:', error);
-          return;
-        }
-        if (invitedRole) {
-          setPortalUser({
+        if (isBootstrapAdmin || invitedRole) {
+          // Ensure a base users/{uid} record exists with real Gmail + UID even when Firebase Auth omits token.email
+          await setDoc(userRef, {
             uid: firebaseUser.uid,
-            email: cleanEmail || rawEmail,
+            email: persistedEmail,
             displayName: safeDisplayName,
             photoURL: safePhotoUrl,
-            role: invitedRole,
+            role: 'reader',
+            status: 'active',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+
+          if (isBootstrapAdmin) {
+            console.warn('Bootstrapped Super Admin profile sync deferred:', error);
+            return;
+          }
+          setPortalUser({
+            uid: firebaseUser.uid,
+            email: cleanEmail || rawEmail || persistedEmail,
+            displayName: safeDisplayName,
+            photoURL: safePhotoUrl,
+            role: 'reader',
             status: 'active',
           });
-          console.warn('Invited admin profile sync deferred:', error);
+          console.warn('Invited admin profile registered as reader pending Super Admin promotion:', error);
           return;
         }
         handleFirestoreError(error, OperationType.WRITE, `users/${firebaseUser.uid}`);
