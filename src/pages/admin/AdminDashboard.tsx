@@ -1032,6 +1032,8 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
           {activeTab === 'live_studio' && (
             <LiveStudioPanel
               mediaItems={mediaItems}
+              categories={categories}
+              authors={authors}
               onRefresh={loadAdminData}
               onNavigatePublic={onNavigatePublic}
             />

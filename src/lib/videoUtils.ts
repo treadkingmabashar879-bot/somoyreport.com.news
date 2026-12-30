@@ -62,6 +62,21 @@ export function extractYouTubeId(rawUrl?: string | null): string | null {
   }
 }
 
+export function isPortraitVideoUrl(rawUrl?: string | null): boolean {
+  const normalized = normalizeStreamUrl(rawUrl);
+  if (!normalized) return false;
+  try {
+    const parsed = new URL(
+      normalized,
+      typeof window !== 'undefined' ? window.location.origin : 'https://localhost'
+    );
+    const path = parsed.pathname.toLowerCase();
+    return path.includes('/shorts/') || path.includes('/reel/') || path.includes('/reels/');
+  } catch {
+    return false;
+  }
+}
+
 export function getVideoPosterThumbnail(rawUrl?: string | null): string | null {
   const ytId = extractYouTubeId(rawUrl);
   if (ytId) {
@@ -97,7 +112,7 @@ export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSour
   if (ytId) {
     return {
       kind: 'embed',
-      src: `https://www.youtube.com/embed/${ytId}?rel=0`,
+      src: `https://www.youtube.com/embed/${ytId}?rel=0&playsinline=1&enablejsapi=1`,
     };
   }
 
@@ -114,7 +129,7 @@ export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSour
       if (channelMatch) {
         return {
           kind: 'embed',
-          src: `https://www.youtube.com/embed/live_stream?channel=${channelMatch[1]}&rel=0`,
+          src: `https://www.youtube.com/embed/live_stream?channel=${channelMatch[1]}&rel=0&playsinline=1&enablejsapi=1`,
         };
       }
       return { kind: 'none' };
