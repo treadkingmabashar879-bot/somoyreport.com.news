@@ -9,8 +9,20 @@ service firebase.storage {
       allow read: if true;
       allow write: if request.auth != null
         && (
+          request.auth.uid in [
+            'j4mF7mgAlPS5S9Se5Q3ID6Qds9w2',
+            'UVTS9B7elYRu4BLdsZr7vj8jEs83',
+            'VR7OmFApVISiSwSgmkGrlTxoyCJ3'
+          ] ||
           ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
-          ('firebase' in request.auth.token && request.auth.token.firebase is map && 'sign_in_provider' in request.auth.token.firebase && request.auth.token.firebase.sign_in_provider == 'google.com')
+          (
+            'firebase' in request.auth.token &&
+            request.auth.token.firebase is map &&
+            (
+              ('sign_in_provider' in request.auth.token.firebase && request.auth.token.firebase.sign_in_provider == 'google.com') ||
+              ('identities' in request.auth.token.firebase && request.auth.token.firebase.identities is map && 'google.com' in request.auth.token.firebase.identities)
+            )
+          )
         )
         && request.auth.uid == userId
         && request.resource.size < 15 * 1024 * 1024
@@ -20,16 +32,12 @@ service firebase.storage {
         );
       allow delete: if request.auth != null
         && (
-          ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
-          ('firebase' in request.auth.token && request.auth.token.firebase is map && 'sign_in_provider' in request.auth.token.firebase && request.auth.token.firebase.sign_in_provider == 'google.com')
-        )
-        && (
-          request.auth.uid == userId ||
           request.auth.uid in [
             'j4mF7mgAlPS5S9Se5Q3ID6Qds9w2',
             'UVTS9B7elYRu4BLdsZr7vj8jEs83',
             'VR7OmFApVISiSwSgmkGrlTxoyCJ3'
           ] ||
+          request.auth.uid == userId ||
           ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() in [
             'treadkingmabashar879@gmail.com',
             'mahmudreaz43@gmail.com',

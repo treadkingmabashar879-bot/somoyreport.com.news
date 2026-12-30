@@ -57,11 +57,15 @@ export function MonetizationEngagementPanel({
   const [notifSlug, setNotifSlug] = useState('');
 
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const handleSaveAd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin || !adTitle.trim() || !adCode.trim()) return;
     setSaving(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
     const id = `ad_${Date.now().toString(36)}`;
     try {
       await setDoc(doc(db, 'advertisements', id), {
@@ -80,9 +84,14 @@ export function MonetizationEngagementPanel({
       setAdTitle('');
       setAdCode('');
       setAdTargetUrl('');
+      setStatusMsg('Advertisement saved.');
       await Promise.all([onRefresh(), refreshPortalData()]);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `advertisements/${id}`);
+      try {
+        handleFirestoreError(error, OperationType.CREATE, `advertisements/${id}`);
+      } catch (formatted) {
+        setErrorMsg(formatted instanceof Error ? formatted.message : 'বিজ্ঞাপন সেভ করতে ব্যর্থ হয়েছে।');
+      }
     } finally {
       setSaving(false);
     }
@@ -110,6 +119,8 @@ export function MonetizationEngagementPanel({
           <p className="text-[11px] text-slate-500">
             Placements stay hidden on the public website until activated with valid ad code or banner URL.
           </p>
+          {statusMsg && <p className="text-xs text-emerald-700">{statusMsg}</p>}
+          {errorMsg && <p className="text-xs text-red-700 break-words">{errorMsg}</p>}
           <input
             type="text"
             required
@@ -198,11 +209,16 @@ export function MonetizationEngagementPanel({
                       <button
                         type="button"
                         onClick={async () => {
-                          await updateDoc(doc(db, 'advertisements', ad.id), {
-                            isActive: !ad.isActive,
-                            updatedAt: serverTimestamp(),
-                          });
-                          await Promise.all([onRefresh(), refreshPortalData()]);
+                          setErrorMsg(null);
+                          try {
+                            await updateDoc(doc(db, 'advertisements', ad.id), {
+                              isActive: !ad.isActive,
+                              updatedAt: serverTimestamp(),
+                            });
+                            await Promise.all([onRefresh(), refreshPortalData()]);
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : 'বিজ্ঞাপন আপডেট করতে ব্যর্থ হয়েছে।');
+                          }
                         }}
                         className="px-2.5 py-1 border border-slate-200 rounded hover:bg-slate-50"
                       >
@@ -211,8 +227,13 @@ export function MonetizationEngagementPanel({
                       <button
                         type="button"
                         onClick={async () => {
-                          await deleteDoc(doc(db, 'advertisements', ad.id));
-                          await Promise.all([onRefresh(), refreshPortalData()]);
+                          setErrorMsg(null);
+                          try {
+                            await deleteDoc(doc(db, 'advertisements', ad.id));
+                            await Promise.all([onRefresh(), refreshPortalData()]);
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : 'বিজ্ঞাপন মুছতে ব্যর্থ হয়েছে।');
+                          }
                         }}
                         className="p-1.5 text-red-600"
                       >
@@ -247,6 +268,7 @@ export function MonetizationEngagementPanel({
           </button>
         </div>
 
+        {errorMsg && <p className="text-xs text-red-700 break-words">{errorMsg}</p>}
         <div className="divide-y divide-slate-100 text-xs">
           {subscribers.length === 0 && (
             <p className="py-8 text-center text-slate-400">No subscribers yet.</p>
@@ -263,8 +285,13 @@ export function MonetizationEngagementPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    await deleteDoc(doc(db, 'subscribers', s.id));
-                    await onRefresh();
+                    setErrorMsg(null);
+                    try {
+                      await deleteDoc(doc(db, 'subscribers', s.id));
+                      await onRefresh();
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'সাবস্ক্রাইবার মুছতে ব্যর্থ হয়েছে।');
+                    }
                   }}
                   className="text-red-600 p-1"
                 >
@@ -282,6 +309,7 @@ export function MonetizationEngagementPanel({
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
         <h2 className="text-base font-bold text-[#0B1B36]">Comments Moderation ({comments.length})</h2>
+        {errorMsg && <p className="text-xs text-red-700 break-words">{errorMsg}</p>}
         {comments.length === 0 ? (
           <p className="py-8 text-center text-xs text-slate-400">No reader comments submitted yet.</p>
         ) : (
@@ -303,8 +331,13 @@ export function MonetizationEngagementPanel({
                     <button
                       type="button"
                       onClick={async () => {
-                        await updateDoc(doc(db, 'comments', c.id), { status: 'approved' });
-                        await onRefresh();
+                        setErrorMsg(null);
+                        try {
+                          await updateDoc(doc(db, 'comments', c.id), { status: 'approved' });
+                          await onRefresh();
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'মন্তব্য অনুমোদন করতে ব্যর্থ হয়েছে।');
+                        }
                       }}
                       className="px-2.5 py-1 bg-emerald-600 text-white rounded flex items-center gap-1"
                     >
@@ -313,8 +346,13 @@ export function MonetizationEngagementPanel({
                     <button
                       type="button"
                       onClick={async () => {
-                        await updateDoc(doc(db, 'comments', c.id), { status: 'rejected' });
-                        await onRefresh();
+                        setErrorMsg(null);
+                        try {
+                          await updateDoc(doc(db, 'comments', c.id), { status: 'rejected' });
+                          await onRefresh();
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'মন্তব্য প্রত্যাখ্যান করতে ব্যর্থ হয়েছে।');
+                        }
                       }}
                       className="px-2.5 py-1 bg-amber-600 text-white rounded flex items-center gap-1"
                     >
@@ -323,8 +361,13 @@ export function MonetizationEngagementPanel({
                     <button
                       type="button"
                       onClick={async () => {
-                        await deleteDoc(doc(db, 'comments', c.id));
-                        await onRefresh();
+                        setErrorMsg(null);
+                        try {
+                          await deleteDoc(doc(db, 'comments', c.id));
+                          await onRefresh();
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'মন্তব্য মুছতে ব্যর্থ হয়েছে।');
+                        }
                       }}
                       className="p-1.5 text-red-600"
                     >
@@ -347,21 +390,37 @@ export function MonetizationEngagementPanel({
         onSubmit={async (e) => {
           e.preventDefault();
           if (!user || !isAdmin) return;
+          if (!notifTitleBn.trim() && !notifTitleEn.trim()) {
+            setErrorMsg('ব্রেকিং এলার্ট পাঠাতে বাংলা বা ইংরেজি শিরোনাম লিখুন।');
+            return;
+          }
           setSaving(true);
+          setErrorMsg(null);
+          setStatusMsg(null);
           const id = `notif_${Date.now().toString(36)}`;
-          await setDoc(doc(db, 'notifications', id), {
-            titleBn: notifTitleBn.trim().slice(0, 200),
-            titleEn: notifTitleEn.trim().slice(0, 200),
-            articleSlug: notifSlug.trim().slice(0, 160),
-            isActive: true,
-            createdBy: user.uid,
-            createdAt: serverTimestamp(),
-          });
-          setNotifTitleBn('');
-          setNotifTitleEn('');
-          setNotifSlug('');
-          setSaving(false);
-          await Promise.all([onRefresh(), refreshPortalData()]);
+          try {
+            await setDoc(doc(db, 'notifications', id), {
+              titleBn: notifTitleBn.trim().slice(0, 200),
+              titleEn: notifTitleEn.trim().slice(0, 200),
+              articleSlug: notifSlug.trim().slice(0, 160),
+              isActive: true,
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+            });
+            setNotifTitleBn('');
+            setNotifTitleEn('');
+            setNotifSlug('');
+            setStatusMsg('Breaking ticker alert published.');
+            await Promise.all([onRefresh(), refreshPortalData()]);
+          } catch (error) {
+            try {
+              handleFirestoreError(error, OperationType.CREATE, `notifications/${id}`);
+            } catch (formatted) {
+              setErrorMsg(formatted instanceof Error ? formatted.message : 'এলার্ট পাঠাতে ব্যর্থ হয়েছে।');
+            }
+          } finally {
+            setSaving(false);
+          }
         }}
         className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-3 h-fit"
       >
@@ -369,6 +428,8 @@ export function MonetizationEngagementPanel({
           <Bell className="w-4 h-4 text-[#B91C1C]" />
           <span>Broadcast Breaking Alert</span>
         </div>
+        {statusMsg && <p className="text-xs text-emerald-700">{statusMsg}</p>}
+        {errorMsg && <p className="text-xs text-red-700 break-words">{errorMsg}</p>}
         <input
           type="text"
           value={notifTitleBn}
@@ -393,9 +454,9 @@ export function MonetizationEngagementPanel({
         <button
           type="submit"
           disabled={saving || !isAdmin}
-          className="px-4 py-2 text-xs font-semibold bg-[#B91C1C] text-white rounded"
+          className="px-4 py-2 text-xs font-semibold bg-[#B91C1C] text-white rounded disabled:opacity-50"
         >
-          Send Breaking Ticker Alert
+          {saving ? 'Sending...' : 'Send Breaking Ticker Alert'}
         </button>
       </form>
 
@@ -412,8 +473,13 @@ export function MonetizationEngagementPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    await deleteDoc(doc(db, 'notifications', n.id));
-                    await Promise.all([onRefresh(), refreshPortalData()]);
+                    setErrorMsg(null);
+                    try {
+                      await deleteDoc(doc(db, 'notifications', n.id));
+                      await Promise.all([onRefresh(), refreshPortalData()]);
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'এলার্ট মুছতে ব্যর্থ হয়েছে।');
+                    }
                   }}
                   className="text-red-600 p-1"
                 >

@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -297,11 +298,17 @@ export function ArticleEditor({
 
     const selectedAuthor = authors.find((a) => a.id === authorId);
     const authorName =
-      selectedAuthor?.nameEn ||
-      selectedAuthor?.nameBn ||
-      portalUser?.displayName ||
-      user.displayName ||
-      'Editorial Desk';
+      clampText(
+        selectedAuthor?.nameEn ||
+          selectedAuthor?.nameBn ||
+          portalUser?.displayName ||
+          user.displayName ||
+          'Editorial Desk',
+        120
+      ) || 'Editorial Desk';
+    const rawAuthorId = (selectedAuthor?.id || authorId || 'staff-author').trim();
+    const safeAuthorId = /^[a-zA-Z0-9_-]{1,128}$/.test(rawAuthorId) ? rawAuthorId : 'staff-author';
+    const safeCategorySlug = toSlug(categorySlug || categories[0]?.slug || 'bangladesh').slice(0, 80);
 
     const wordCount = `${contentBn} ${contentEn}`.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length;
     const readingTime = Math.max(1, Math.min(120, Math.ceil(wordCount / 180)));
@@ -315,19 +322,38 @@ export function ArticleEditor({
 
     const toFirestoreTimestamp = (val: unknown): Timestamp | null => {
       if (!val || typeof val !== 'object') return null;
-      const obj = val as { toMillis?: unknown; seconds?: number; nanoseconds?: number };
+      const obj = val as { toMillis?: unknown; seconds?: number; _seconds?: number; nanoseconds?: number; _nanoseconds?: number };
       if (typeof obj.toMillis === 'function') return val as Timestamp;
-      if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
-        return new Timestamp(obj.seconds, Number(obj.nanoseconds || 0));
+      const secs = typeof obj.seconds === 'number' ? obj.seconds : obj._seconds;
+      const nanos = typeof obj.nanoseconds === 'number' ? obj.nanoseconds : obj._nanoseconds;
+      if (typeof secs === 'number' && Number.isFinite(secs)) {
+        return new Timestamp(secs, Number(nanos || 0));
       }
       return null;
     };
 
-    const existingCreatedAt = toFirestoreTimestamp(existingArticle?.createdAt) || serverTimestamp();
+    let resolvedCreatedAt = toFirestoreTimestamp(existingArticle?.createdAt);
+    let resolvedCreatedBy = existingArticle?.createdBy || user.uid;
+    if (existingArticle?.id && (!resolvedCreatedAt || !existingArticle.createdBy)) {
+      try {
+        const liveSnap = await getDoc(doc(db, 'articles', existingArticle.id));
+        if (liveSnap.exists()) {
+          const liveData = liveSnap.data() as Record<string, unknown>;
+          resolvedCreatedAt = toFirestoreTimestamp(liveData.createdAt) || resolvedCreatedAt;
+          if (typeof liveData.createdBy === 'string' && liveData.createdBy.trim()) {
+            resolvedCreatedBy = liveData.createdBy.trim();
+          }
+        }
+      } catch {
+        // fallback cleanly
+      }
+    }
+
+    const existingCreatedAt = resolvedCreatedAt || serverTimestamp();
     const existingPublishedAt = toFirestoreTimestamp(existingArticle?.publishedAt) || serverTimestamp();
 
     const cleanedTags = selectedTags
-      .filter((tagSlug) => tagSlug !== EDITORIAL_SLIDER_TAG)
+      .filter((tagSlug) => typeof tagSlug === 'string' && tagSlug.trim().length > 0 && tagSlug !== EDITORIAL_SLIDER_TAG)
       .slice(0, showInTopSlider ? 11 : 12);
     const finalTags = showInTopSlider ? [...cleanedTags, EDITORIAL_SLIDER_TAG] : cleanedTags;
     const finalSourceAttribution =
@@ -349,10 +375,10 @@ export function ArticleEditor({
       summaryEn: clampText(summaryEn, 1000),
       contentBn: contentBn.slice(0, 120000),
       contentEn: contentEn.slice(0, 120000),
-      categorySlug,
+      categorySlug: safeCategorySlug,
       subcategorySlug: clampText(subcategorySlug, 80),
       tags: finalTags,
-      authorName: clampText(authorName, 120),
+      authorName,
       seoKeywords: clampText(seoKeywords, 400),
       publishedYear: computedYear,
     };
@@ -371,11 +397,11 @@ export function ArticleEditor({
       featuredImage: clampText(featuredImage, 1000),
       imageCaption: clampText(imageCaption, 400),
       imageCredit: clampText(imageCredit, 200),
-      categorySlug,
+      categorySlug: safeCategorySlug,
       subcategorySlug: clampText(subcategorySlug, 80),
       tags: finalTags,
-      authorId: selectedAuthor?.id || 'staff-author',
-      authorName: clampText(authorName, 120),
+      authorId: safeAuthorId,
+      authorName,
       authorAvatar: clampText(selectedAuthor?.avatarUrl || '', 500),
       sourceAttribution: clampText(finalSourceAttribution, 200),
       language,
@@ -396,7 +422,7 @@ export function ArticleEditor({
       galleryImages,
       publishedYear: computedYear,
       searchTokens,
-      createdBy: existingArticle?.createdBy || user.uid,
+      createdBy: resolvedCreatedBy,
       createdAt: existingCreatedAt,
       updatedAt: serverTimestamp(),
     };
@@ -405,7 +431,10 @@ export function ArticleEditor({
       payload.publishedAt = existingPublishedAt;
     }
     if (finalStatus === 'scheduled' && scheduledDate) {
-      payload.scheduledAt = Timestamp.fromDate(new Date(scheduledDate));
+      const parsedScheduled = new Date(scheduledDate);
+      if (!Number.isNaN(parsedScheduled.getTime())) {
+        payload.scheduledAt = Timestamp.fromDate(parsedScheduled);
+      }
     }
 
     const nowMs = Date.now();
@@ -428,7 +457,17 @@ export function ArticleEditor({
     setSaving(true);
     setVaultNotice(null);
     try {
-      await setDoc(doc(db, 'articles', articleId), payload);
+      try {
+        await setDoc(doc(db, 'articles', articleId), payload);
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : String(firstErr).toLowerCase();
+        if (msg.includes('permission') || msg.includes('insufficient')) {
+          await user.getIdToken(true).catch(() => {});
+          await setDoc(doc(db, 'articles', articleId), payload);
+        } else {
+          throw firstErr;
+        }
+      }
       void cacheArticlesToArchive([localSnapshot], {
         syncServerMirror: finalStatus === 'published',
       });
@@ -504,7 +543,12 @@ export function ArticleEditor({
       setConfirmDeleteOpen(false);
       await onSaved();
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `articles/${existingArticle.id}`);
+      try {
+        handleFirestoreError(error, OperationType.DELETE, `articles/${existingArticle.id}`);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Delete failed.');
+      }
+      setConfirmDeleteOpen(false);
     } finally {
       setSaving(false);
     }

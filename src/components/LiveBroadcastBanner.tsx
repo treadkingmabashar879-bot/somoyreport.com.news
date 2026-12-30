@@ -5,7 +5,7 @@ import { ExternalLink, Maximize2, Minimize2, Radio, User, Volume2, VolumeX } fro
 import { db } from '../lib/firebase';
 import { useResolvedMediaSrc } from '../lib/mediaBlobResolver';
 import { isSafeUrl } from '../lib/sanitize';
-import { classifyVideoSource } from '../lib/videoUtils';
+import { classifyVideoSource, normalizeStreamUrl } from '../lib/videoUtils';
 import type { LanguageCode, LiveStreamConfig } from '../types/news';
 
 interface LiveBroadcastBannerProps {
@@ -65,7 +65,8 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
       ? stream.titleBn || stream.titleEn || 'সরাসরি সম্প্রচার'
       : stream.titleEn || stream.titleBn || 'Live Broadcast';
 
-  const classified = classifyVideoSource(stream.streamUrl);
+  const normalizedStreamUrl = normalizeStreamUrl(stream.streamUrl);
+  const classified = classifyVideoSource(normalizedStreamUrl);
 
   // Resolved URL for library MP4/WebM/IndexedDB media or direct MP4 URL
   const directMedia = useResolvedMediaSrc(
@@ -73,7 +74,7 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
       (stream.mode === 'stream_url' && classified.kind === 'native')
       ? classified.kind === 'native'
         ? classified.src
-        : stream.streamUrl
+        : normalizedStreamUrl
       : null
   );
 
@@ -96,6 +97,17 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         videoEl.muted = muted;
         void videoEl.play().catch(() => {});
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            hls.startLoad();
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+          } else {
+            hls.destroy();
+          }
+        }
       });
       return () => {
         hls.destroy();
@@ -312,9 +324,9 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {stream.mode === 'stream_url' && isSafeUrl(stream.streamUrl) && (
+          {stream.mode === 'stream_url' && isSafeUrl(normalizedStreamUrl) && (
             <a
-              href={stream.streamUrl}
+              href={normalizedStreamUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="px-2.5 py-1 text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-slate-100 rounded inline-flex items-center gap-1 transition-colors"
@@ -390,6 +402,7 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
 
           {stream.mode === 'stream_url' && classified.kind === 'embed' && (
             <iframe
+              key={classified.src}
               src={appendEmbedAutoplayParams(classified.src, true)}
               title={title}
               allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
@@ -432,9 +445,9 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
                   ? 'সরাসরি সম্প্রচার দেখতে নিচের বাটনে ক্লিক করুন।'
                   : 'Click below to open the live stream.'}
               </p>
-              {isSafeUrl(stream.streamUrl) && (
+              {isSafeUrl(normalizedStreamUrl) && (
                 <a
-                  href={stream.streamUrl}
+                  href={normalizedStreamUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-block px-4 py-2 bg-[#B91C1C] text-white font-semibold rounded"

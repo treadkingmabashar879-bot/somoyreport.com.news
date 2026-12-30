@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, serverTimestamp, Timestamp, updateDoc } from 'firebase/firestore';
 import { Archive, Edit3, ExternalLink, Plus, Search, Trash2 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
 import { getEffectiveArticleViews } from '../../lib/articleViews';
@@ -33,6 +33,7 @@ export function ArticleListPanel({
   const [statusFilter, setStatusFilter] = useState<'all' | ArticleStatus>('all');
   const [pendingDeleteArticle, setPendingDeleteArticle] = useState<Article | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -51,13 +52,34 @@ export function ArticleListPanel({
 
   const handleStatusChange = async (art: Article, nextStatus: ArticleStatus) => {
     if (!isAdmin) return;
+    setErrorMsg(null);
+    setBusyActionId(art.id);
     try {
-      await updateDoc(doc(db, 'articles', art.id), {
+      const existingPub = (() => {
+        const val = art.publishedAt as unknown;
+        if (!val || typeof val !== 'object') return null;
+        if (typeof (val as { toMillis?: unknown }).toMillis === 'function') return val as Timestamp;
+        if ('seconds' in val && typeof (val as { seconds?: unknown }).seconds === 'number') {
+          return new Timestamp(
+            (val as { seconds: number }).seconds,
+            Number((val as { nanoseconds?: number }).nanoseconds || 0)
+          );
+        }
+        return null;
+      })();
+
+      const updatePayload: Record<string, unknown> = {
         status: nextStatus,
         workflowStage: nextStatus === 'published' ? 'published' : art.workflowStage || 'desk_editor',
-        publishedAt: nextStatus === 'published' ? art.publishedAt || serverTimestamp() : art.publishedAt,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (nextStatus === 'published') {
+        updatePayload.publishedAt = existingPub || serverTimestamp();
+      } else if (existingPub) {
+        updatePayload.publishedAt = existingPub;
+      }
+
+      await updateDoc(doc(db, 'articles', art.id), updatePayload);
       if (nextStatus === 'published') {
         void triggerAutoDistribution({
           id: art.id,
@@ -72,20 +94,31 @@ export function ArticleListPanel({
       }
       await onRefresh();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `articles/${art.id}`);
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `articles/${art.id}`);
+      } catch (formatted) {
+        setErrorMsg(formatted instanceof Error ? formatted.message : 'স্ট্যাটাস পরিবর্তন করতে ব্যর্থ হয়েছে।');
+      }
+    } finally {
+      setBusyActionId(null);
     }
   };
 
   const handleConfirmDelete = async (art: Article) => {
     if (!isAdmin) return;
     setBusyActionId(art.id);
+    setErrorMsg(null);
     try {
       await backupDeletedArticle(art);
       await deleteDoc(doc(db, 'articles', art.id));
       setPendingDeleteArticle(null);
       await onRefresh();
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `articles/${art.id}`);
+      try {
+        handleFirestoreError(error, OperationType.DELETE, `articles/${art.id}`);
+      } catch (formatted) {
+        setErrorMsg(formatted instanceof Error ? formatted.message : 'সংবাদটি মুছতে সমস্যা হয়েছে।');
+      }
     } finally {
       setBusyActionId(null);
     }
@@ -133,6 +166,12 @@ export function ArticleListPanel({
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="p-3 bg-red-50 border border-red-200 text-red-800 text-xs rounded break-words">
+          {errorMsg}
+        </div>
+      )}
 
       {pendingDeleteArticle && isAdmin && (
         <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">

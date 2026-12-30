@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -44,8 +45,23 @@ import {
   type PendingArticleWrite,
 } from '../../lib/evergreenArchive';
 import { db } from '../../lib/firebase';
+import { clampText, toSlug } from '../../lib/sanitize';
 import { computePublishedYear, extractSearchTokens, toTimestampMs } from '../../lib/searchIndex';
 import type { ActivityLog, Article, MediaItem } from '../../types/news';
+
+function toFirestoreTimestampOrNull(val: unknown, fallbackMs?: number): Timestamp | null {
+  if (val && typeof val === 'object') {
+    const obj = val as { toMillis?: unknown; seconds?: number; nanoseconds?: number };
+    if (typeof obj.toMillis === 'function') return val as Timestamp;
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return new Timestamp(obj.seconds, Number(obj.nanoseconds || 0));
+    }
+  }
+  if (typeof fallbackMs === 'number' && Number.isFinite(fallbackMs) && fallbackMs > 0) {
+    return Timestamp.fromMillis(fallbackMs);
+  }
+  return null;
+}
 
 interface DatabaseArchivePanelProps {
   articles: Article[];
@@ -60,7 +76,7 @@ export function DatabaseArchivePanel({
   activityLogs,
   onRefresh,
 }: DatabaseArchivePanelProps) {
-  const { isAdmin, isSuperAdmin } = usePortal();
+  const { user, isAdmin, isSuperAdmin } = usePortal();
 
   const [stats, setStats] = useState<LocalArchiveStats | null>(null);
   const [pendingWrites, setPendingWrites] = useState<PendingArticleWrite[]>([]);
@@ -183,7 +199,7 @@ export function DatabaseArchivePanel({
   };
 
   const handleRestoreDeletedArticle = async (backup: DeletedArticleBackup) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !user) return;
     setBusyAction(`restore_${backup.id}`);
     setStatusMsg(null);
     setErrorMsg(null);
@@ -191,54 +207,64 @@ export function DatabaseArchivePanel({
       const rec = backup.article;
       const year = computePublishedYear(rec);
       const tokens = extractSearchTokens({ ...rec, publishedYear: year });
-      const createdAtTs = rec.createdAtMs ? Timestamp.fromMillis(rec.createdAtMs) : serverTimestamp();
-      const publishedAtTs = rec.publishedAtMs ? Timestamp.fromMillis(rec.publishedAtMs) : undefined;
+      const targetRef = doc(db, 'articles', backup.id);
+      const existingSnap = await getDoc(targetRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? (existingSnap.data() as Record<string, unknown>) : null;
+
+      const createdAtTs =
+        toFirestoreTimestampOrNull(existingData?.createdAt, rec.createdAtMs) || serverTimestamp();
+      const publishedAtTs = toFirestoreTimestampOrNull(existingData?.publishedAt, rec.publishedAtMs);
+      const scheduledAtTs = toFirestoreTimestampOrNull(existingData?.scheduledAt, rec.scheduledAtMs);
 
       const payload: Record<string, unknown> = {
-        slug: rec.slug,
-        headlineBn: rec.headlineBn || '',
-        headlineEn: rec.headlineEn || '',
-        subheadlineBn: rec.subheadlineBn || '',
-        subheadlineEn: rec.subheadlineEn || '',
-        summaryBn: rec.summaryBn || '',
-        summaryEn: rec.summaryEn || '',
-        contentBn: rec.contentBn || '',
-        contentEn: rec.contentEn || '',
-        featuredImage: rec.featuredImage || '',
-        imageCaption: rec.imageCaption || '',
-        imageCredit: rec.imageCredit || '',
-        categorySlug: rec.categorySlug || 'bangladesh',
-        subcategorySlug: rec.subcategorySlug || '',
-        tags: rec.tags || [],
+        slug: toSlug(rec.slug || rec.headlineEn || rec.headlineBn || backup.id),
+        headlineBn: clampText(rec.headlineBn, 300),
+        headlineEn: clampText(rec.headlineEn, 300),
+        subheadlineBn: clampText(rec.subheadlineBn, 400),
+        subheadlineEn: clampText(rec.subheadlineEn, 400),
+        summaryBn: clampText(rec.summaryBn, 1000),
+        summaryEn: clampText(rec.summaryEn, 1000),
+        contentBn: (rec.contentBn || '').slice(0, 120000),
+        contentEn: (rec.contentEn || '').slice(0, 120000),
+        featuredImage: clampText(rec.featuredImage, 1000),
+        imageCaption: clampText(rec.imageCaption, 400),
+        imageCredit: clampText(rec.imageCredit, 200),
+        categorySlug: (rec.categorySlug || 'bangladesh').slice(0, 80),
+        subcategorySlug: clampText(rec.subcategorySlug, 80),
+        tags: Array.isArray(rec.tags) ? rec.tags.slice(0, 12) : [],
         authorId: rec.authorId || 'staff-author',
-        authorName: rec.authorName || 'Editorial Desk',
-        authorAvatar: rec.authorAvatar || '',
-        sourceAttribution: rec.sourceAttribution || '',
+        authorName: clampText(rec.authorName || 'Editorial Desk', 120),
+        authorAvatar: clampText(rec.authorAvatar, 500),
+        sourceAttribution: clampText(rec.sourceAttribution, 200),
         language: rec.language || 'both',
-        seoTitle: rec.seoTitle || '',
-        seoDescription: rec.seoDescription || '',
-        seoKeywords: rec.seoKeywords || '',
+        seoTitle: clampText(rec.seoTitle, 180),
+        seoDescription: clampText(rec.seoDescription, 400),
+        seoKeywords: clampText(rec.seoKeywords, 400),
         isFeatured: Boolean(rec.isFeatured),
         isBreaking: Boolean(rec.isBreaking),
         homepagePlacement: rec.homepagePlacement || 'standard',
         status: rec.status === 'published' ? 'published' : 'archived',
         workflowStage: rec.status === 'published' ? 'published' : 'desk_editor',
-        readingTime: rec.readingTime || 2,
-        viewsCount: rec.viewsCount || 0,
-        correctionNotice: rec.correctionNotice || '',
+        readingTime: Math.max(1, Math.min(120, Number(rec.readingTime || 2))),
+        viewsCount: Math.max(0, Number(rec.viewsCount || 0)),
+        correctionNotice: clampText(rec.correctionNotice, 600),
         commentsEnabled: rec.commentsEnabled !== false,
         formatType: rec.formatType || 'article',
-        videoUrl: rec.videoUrl || '',
-        galleryImages: rec.galleryImages || [],
+        videoUrl: clampText(rec.videoUrl, 1000),
+        galleryImages: Array.isArray(rec.galleryImages) ? rec.galleryImages.slice(0, 24) : [],
         publishedYear: year,
-        searchTokens: tokens,
-        createdBy: rec.createdBy || 'restored',
+        searchTokens: tokens.slice(0, 80),
+        createdBy:
+          typeof existingData?.createdBy === 'string' && existingData.createdBy
+            ? existingData.createdBy
+            : user.uid,
         createdAt: createdAtTs,
         updatedAt: serverTimestamp(),
       };
       if (publishedAtTs) payload.publishedAt = publishedAtTs;
+      if (scheduledAtTs) payload.scheduledAt = scheduledAtTs;
 
-      await setDoc(doc(db, 'articles', backup.id), payload);
+      await setDoc(targetRef, payload);
       await removeDeletedArticleBackup(backup.id);
       await Promise.all([loadVaultState(), onRefresh()]);
       setStatusMsg('মুছে ফেলা সংবাদটি সফলভাবে পুনরুদ্ধার করা হয়েছে।');
@@ -301,7 +327,7 @@ export function DatabaseArchivePanel({
 
   const handleRestoreFromJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !isAdmin) return;
+    if (!file || !isAdmin || !user) return;
     setBusyAction('import');
     setStatusMsg(null);
     setErrorMsg(null);
@@ -319,13 +345,70 @@ export function DatabaseArchivePanel({
         try {
           const year = computePublishedYear(art);
           const tokens = extractSearchTokens({ ...art, publishedYear: year });
-          await setDoc(doc(db, 'articles', art.id), {
-            ...art,
+          const targetRef = doc(db, 'articles', art.id);
+          const existingSnap = await getDoc(targetRef).catch(() => null);
+          const existingData = existingSnap?.exists()
+            ? (existingSnap.data() as Record<string, unknown>)
+            : null;
+          const publishedAtTs = toFirestoreTimestampOrNull(
+            art.publishedAt,
+            (art as unknown as { publishedAtMs?: number }).publishedAtMs
+          );
+          const scheduledAtTs = toFirestoreTimestampOrNull(
+            art.scheduledAt,
+            (art as unknown as { scheduledAtMs?: number }).scheduledAtMs
+          );
+
+          const payload: Record<string, unknown> = {
+            slug: toSlug(art.slug || art.headlineEn || art.headlineBn || art.id),
+            headlineBn: clampText(art.headlineBn, 300),
+            headlineEn: clampText(art.headlineEn, 300),
+            subheadlineBn: clampText(art.subheadlineBn, 400),
+            subheadlineEn: clampText(art.subheadlineEn, 400),
+            summaryBn: clampText(art.summaryBn, 1000),
+            summaryEn: clampText(art.summaryEn, 1000),
+            contentBn: (art.contentBn || '').slice(0, 120000),
+            contentEn: (art.contentEn || '').slice(0, 120000),
+            featuredImage: clampText(art.featuredImage, 1000),
+            imageCaption: clampText(art.imageCaption, 400),
+            imageCredit: clampText(art.imageCredit, 200),
+            categorySlug: (art.categorySlug || 'bangladesh').slice(0, 80),
+            subcategorySlug: clampText(art.subcategorySlug, 80),
+            tags: Array.isArray(art.tags) ? art.tags.slice(0, 12) : [],
+            authorId: art.authorId || 'staff-author',
+            authorName: clampText(art.authorName || 'Editorial Desk', 120),
+            authorAvatar: clampText(art.authorAvatar, 500),
+            sourceAttribution: clampText(art.sourceAttribution, 200),
+            language: art.language || 'both',
+            seoTitle: clampText(art.seoTitle, 180),
+            seoDescription: clampText(art.seoDescription, 400),
+            seoKeywords: clampText(art.seoKeywords, 400),
+            isFeatured: Boolean(art.isFeatured),
+            isBreaking: Boolean(art.isBreaking),
+            homepagePlacement: art.homepagePlacement || 'standard',
+            status: art.status || 'published',
+            workflowStage: art.workflowStage || 'published',
+            readingTime: Math.max(1, Math.min(120, Number(art.readingTime || 2))),
+            viewsCount: Math.max(0, Number(art.viewsCount || 0)),
+            correctionNotice: clampText(art.correctionNotice, 600),
+            commentsEnabled: art.commentsEnabled !== false,
+            formatType: art.formatType || 'article',
+            videoUrl: clampText(art.videoUrl, 1000),
+            galleryImages: Array.isArray(art.galleryImages) ? art.galleryImages.slice(0, 24) : [],
             publishedYear: year,
-            searchTokens: tokens,
-            createdAt: art.createdAt || serverTimestamp(),
+            searchTokens: tokens.slice(0, 80),
+            createdBy:
+              typeof existingData?.createdBy === 'string' && existingData.createdBy
+                ? existingData.createdBy
+                : user.uid,
+            createdAt: toFirestoreTimestampOrNull(existingData?.createdAt) || serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (publishedAtTs) payload.publishedAt = publishedAtTs;
+          else if (payload.status === 'published') payload.publishedAt = serverTimestamp();
+          if (scheduledAtTs) payload.scheduledAt = scheduledAtTs;
+
+          await setDoc(targetRef, payload);
           syncedFirestore += 1;
         } catch {
           // Still safely stored inside IndexedDB & Server mirror even if quota tight

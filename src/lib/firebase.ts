@@ -112,9 +112,22 @@ export const BOOTSTRAPPED_SUPER_ADMIN_EMAILS = [
   'somoyreport.news@gmail.com',
 ];
 
+export const BOOTSTRAPPED_UID_EMAIL_MAP: Record<string, string> = {
+  j4mF7mgAlPS5S9Se5Q3ID6Qds9w2: 'treadkingmabashar879@gmail.com',
+  VR7OmFApVISiSwSgmkGrlTxoyCJ3: 'mahmudreaz43@gmail.com',
+  UVTS9B7elYRu4BLdsZr7vj8jEs83: 'somoyreport.news@gmail.com',
+};
+
+export const BOOTSTRAPPED_SUPER_ADMIN_UIDS = Object.keys(BOOTSTRAPPED_UID_EMAIL_MAP);
+
 export function isBootstrappedSuperAdminEmail(email?: string | null): boolean {
   const clean = (email || '').trim().toLowerCase();
   return Boolean(clean) && BOOTSTRAPPED_SUPER_ADMIN_EMAILS.includes(clean);
+}
+
+export function isBootstrappedSuperAdminUid(uid?: string | null): boolean {
+  const clean = (uid || '').trim();
+  return Boolean(clean) && BOOTSTRAPPED_SUPER_ADMIN_UIDS.includes(clean);
 }
 
 export enum OperationType {

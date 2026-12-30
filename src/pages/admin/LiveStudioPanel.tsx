@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import Hls from 'hls.js';
 import {
+  AlertTriangle,
   Camera,
   CheckCircle2,
   ExternalLink,
@@ -15,8 +17,10 @@ import {
 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
 import { auth, db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { uploadMediaFile } from '../../lib/mediaUpload';
-import { classifyVideoSource } from '../../lib/videoUtils';
+import { useResolvedMediaSrc } from '../../lib/mediaBlobResolver';
+import { isSupportedVideoFile, uploadMediaFile } from '../../lib/mediaUpload';
+import { isSafeUrl } from '../../lib/sanitize';
+import { classifyVideoSource, normalizeStreamUrl } from '../../lib/videoUtils';
 import type { LiveBroadcastMode, LiveStreamConfig, MediaItem } from '../../types/news';
 
 interface LiveStudioPanelProps {
@@ -83,12 +87,15 @@ export function LiveStudioPanel({
   const [segmentsSent, setSegmentsSent] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
 
+  const hydratedFromLiveRef = useRef(false);
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const hlsPreviewRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const activeRecorderRef = useRef<MediaRecorder | null>(null);
   const segmentLoopActiveRef = useRef(false);
   const loopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const segmentSeqRef = useRef<number>(Math.floor(Date.now() / 1000));
+  const consecutiveSegmentFailuresRef = useRef(0);
 
   const videoLibrary = mediaItems.filter((m) => m.type === 'video');
 
@@ -96,14 +103,17 @@ export function LiveStudioPanel({
     let active = true;
     async function loadExisting() {
       if (liveStream) {
-        setMode(liveStream.mode || 'stream_url');
-        setTitleBn(liveStream.titleBn || 'সময় রিপোর্ট সরাসরি সম্প্রচার');
-        setTitleEn(liveStream.titleEn || 'SOMOY REPORT Live Broadcast');
-        setTickerText(liveStream.tickerText || '');
-        setPresenterName(liveStream.presenterName || '');
-        setStreamUrl(liveStream.streamUrl || '');
-        setPosterUrl(liveStream.posterUrl || '');
         setIsLive(Boolean(liveStream.isLive));
+        if (!hydratedFromLiveRef.current) {
+          hydratedFromLiveRef.current = true;
+          setMode(liveStream.mode || 'stream_url');
+          setTitleBn(liveStream.titleBn || 'সময় রিপোর্ট সরাসরি সম্প্রচার');
+          setTitleEn(liveStream.titleEn || 'SOMOY REPORT Live Broadcast');
+          setTickerText(liveStream.tickerText || '');
+          setPresenterName(liveStream.presenterName || '');
+          setStreamUrl(liveStream.mode === 'camera' ? '' : liveStream.streamUrl || '');
+          setPosterUrl(liveStream.posterUrl || '');
+        }
         return;
       }
       const snap = await getDoc(doc(db, 'live_streams', 'main')).catch(() => null);
@@ -113,14 +123,17 @@ export function LiveStudioPanel({
         return;
       }
       const d = snap.data() as LiveStreamConfig;
-      setMode(d.mode || 'stream_url');
-      setTitleBn(d.titleBn || 'সময় রিপোর্ট সরাসরি সম্প্রচার');
-      setTitleEn(d.titleEn || 'SOMOY REPORT Live Broadcast');
-      setTickerText(d.tickerText || '');
-      setPresenterName(d.presenterName || '');
-      setStreamUrl(d.streamUrl || '');
-      setPosterUrl(d.posterUrl || '');
       setIsLive(Boolean(d.isLive));
+      if (!hydratedFromLiveRef.current) {
+        hydratedFromLiveRef.current = true;
+        setMode(d.mode || 'stream_url');
+        setTitleBn(d.titleBn || 'সময় রিপোর্ট সরাসরি সম্প্রচার');
+        setTitleEn(d.titleEn || 'SOMOY REPORT Live Broadcast');
+        setTickerText(d.tickerText || '');
+        setPresenterName(d.presenterName || '');
+        setStreamUrl(d.mode === 'camera' ? '' : d.streamUrl || '');
+        setPosterUrl(d.posterUrl || '');
+      }
     }
     void loadExisting();
     return () => {
@@ -141,6 +154,7 @@ export function LiveStudioPanel({
 
   const stopCameraTracks = useCallback(() => {
     segmentLoopActiveRef.current = false;
+    consecutiveSegmentFailuresRef.current = 0;
     if (loopTimerRef.current) {
       clearTimeout(loopTimerRef.current);
       loopTimerRef.current = null;
@@ -170,16 +184,65 @@ export function LiveStudioPanel({
     };
   }, [stopCameraTracks]);
 
+  const normalizedStreamUrl = normalizeStreamUrl(streamUrl);
+  const classifiedPreview = classifyVideoSource(normalizedStreamUrl);
+
+  const previewResolvedMedia = useResolvedMediaSrc(
+    classifiedPreview.kind === 'native' || mode === 'library_video'
+      ? classifiedPreview.kind === 'native'
+        ? classifiedPreview.src
+        : normalizedStreamUrl
+      : null
+  );
+
+  // HLS preview player in studio
+  useEffect(() => {
+    if (mode !== 'stream_url' || classifiedPreview.kind !== 'hls' || !hlsPreviewRef.current) {
+      return;
+    }
+    const videoEl = hlsPreviewRef.current;
+    const hlsSrc = classifiedPreview.src;
+
+    if (Hls.isSupported()) {
+      const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
+      hls.loadSource(hlsSrc);
+      hls.attachMedia(videoEl);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        void videoEl.play().catch(() => {});
+      });
+      return () => {
+        hls.destroy();
+      };
+    } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+      videoEl.src = hlsSrc;
+    }
+    return undefined;
+  }, [mode, classifiedPreview]);
+
   const persistLiveState = useCallback(
     async (nextIsLive: boolean, overrideMode?: LiveBroadcastMode, overrideUrl?: string) => {
       if (!user || !isAdmin) return false;
       const effectiveMode = overrideMode || mode;
-      const effectiveUrl = (overrideUrl !== undefined ? overrideUrl : streamUrl).trim().slice(0, 1000);
+      const rawUrl = overrideUrl !== undefined ? overrideUrl : streamUrl;
+      const effectiveUrl =
+        effectiveMode === 'camera'
+          ? '/api/live/playlist'
+          : normalizeStreamUrl(rawUrl).slice(0, 1000);
 
-      if (nextIsLive && effectiveMode !== 'camera' && !effectiveUrl) {
-        setStatusMsg(null);
-        setErrorMsg('লাইভ শুরু করার আগে অনুগ্রহ করে ভিডিও বা স্ট্রিম লিংক দিন।');
-        return false;
+      if (nextIsLive && effectiveMode !== 'camera') {
+        if (!effectiveUrl) {
+          setStatusMsg(null);
+          setErrorMsg('লাইভ শুরু করার আগে অনুগ্রহ করে ভিডিও বা স্ট্রিম লিংক দিন।');
+          return false;
+        }
+        if (!effectiveUrl.startsWith('firestore:') && !isSafeUrl(effectiveUrl)) {
+          setStatusMsg(null);
+          setErrorMsg('সঠিক https:// অথবা আপলোড করা ভিডিও লিংক দিন।');
+          return false;
+        }
+        if (effectiveUrl !== streamUrl) {
+          setStreamUrl(effectiveUrl);
+        }
       }
 
       setSaving(true);
@@ -192,8 +255,8 @@ export function LiveStudioPanel({
           tickerText: tickerText.trim().slice(0, 400),
           presenterName: presenterName.trim().slice(0, 120),
           mode: effectiveMode,
-          streamUrl: effectiveMode === 'camera' ? '/api/live/playlist' : effectiveUrl,
-          posterUrl: posterUrl.trim().slice(0, 1000),
+          streamUrl: effectiveUrl,
+          posterUrl: normalizeStreamUrl(posterUrl).slice(0, 1000),
           isLive: nextIsLive,
           startedAt: serverTimestamp(),
           updatedBy: user.uid,
@@ -226,6 +289,11 @@ export function LiveStudioPanel({
     nextFacing: 'user' | 'environment' = facingMode
   ): Promise<MediaStream | null> => {
     setErrorMsg(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices) {
+      setErrorMsg('এই ব্রাউজার বা অসুরক্ষিত সংযোগে ক্যামেরা/স্ক্রিন শেয়ার সমর্থিত নয় (HTTPS প্রয়োজন)।');
+      return null;
+    }
+
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = null;
@@ -247,13 +315,18 @@ export function LiveStudioPanel({
         stream = display;
       } else {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: nextFacing, width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: { facingMode: nextFacing, width: { ideal: 960 }, height: { ideal: 540 } },
           audio: true,
         });
       }
 
       stream.getAudioTracks().forEach((t) => {
         t.enabled = !micMuted;
+      });
+      stream.getVideoTracks().forEach((track) => {
+        track.onended = () => {
+          stopCameraTracks();
+        };
       });
       mediaStreamRef.current = stream;
       setCaptureSource(source);
@@ -294,6 +367,7 @@ export function LiveStudioPanel({
     const slot = seq % LIVE_SEGMENT_SLOTS;
 
     let anyOk = false;
+    let lastErrText = '';
 
     // 1. Primary cross-instance Firestore relay so Vercel / multi-instance public viewers always receive live segments
     if (blob.size <= MAX_FIRESTORE_SEGMENT_RAW_BYTES) {
@@ -312,9 +386,11 @@ export function LiveStudioPanel({
           });
           anyOk = true;
         }
-      } catch {
-        // fallback to server relay below
+      } catch (err) {
+        lastErrText = err instanceof Error ? err.message : String(err);
       }
+    } else {
+      lastErrText = `Chunk (${Math.round(blob.size / 1024)}KB) exceeded 520KB relay limit.`;
     }
 
     // 2. Also push to server relay endpoint for localhost / single-container low-latency streaming
@@ -331,13 +407,22 @@ export function LiveStudioPanel({
       });
       if (resp.ok) {
         anyOk = true;
+      } else if (!anyOk) {
+        const body = await resp.json().catch(() => ({}));
+        lastErrText = (body as { error?: string }).error || lastErrText || `HTTP ${resp.status}`;
       }
     } catch {
       // keep streaming cleanly via Firestore relay
     }
 
     if (anyOk) {
+      consecutiveSegmentFailuresRef.current = 0;
       setSegmentsSent((c) => c + 1);
+    } else {
+      consecutiveSegmentFailuresRef.current += 1;
+      if (consecutiveSegmentFailuresRef.current >= 2 && lastErrText) {
+        setErrorMsg(`ক্যামেরা লাইভ সেগমেন্ট পাঠাতে সমস্যা হচ্ছে: ${lastErrText}`);
+      }
     }
   }, []);
 
@@ -347,8 +432,8 @@ export function LiveStudioPanel({
 
       try {
         const baseOptions: MediaRecorderOptions = mimeType
-          ? { mimeType, videoBitsPerSecond: 480_000, audioBitsPerSecond: 64_000 }
-          : { videoBitsPerSecond: 480_000, audioBitsPerSecond: 64_000 };
+          ? { mimeType, videoBitsPerSecond: 320_000, audioBitsPerSecond: 48_000 }
+          : { videoBitsPerSecond: 320_000, audioBitsPerSecond: 48_000 };
 
         let recorder: MediaRecorder;
         try {
@@ -380,7 +465,7 @@ export function LiveStudioPanel({
           if (recorder.state === 'recording') {
             recorder.stop();
           }
-        }, 3000);
+        }, 2400);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'MediaRecorder error');
         segmentLoopActiveRef.current = false;
@@ -392,6 +477,11 @@ export function LiveStudioPanel({
 
   const handleGoLiveWithCamera = async () => {
     if (!isAdmin) return;
+    if (typeof MediaRecorder === 'undefined') {
+      setErrorMsg('এই ব্রাউজারে সরাসরি ক্যামেরা রেকর্ডিং সমর্থিত নয়।');
+      return;
+    }
+
     let stream = mediaStreamRef.current;
     if (!stream) {
       stream = await startCapturePreview(captureSource, facingMode);
@@ -405,6 +495,7 @@ export function LiveStudioPanel({
 
     const mimeType = pickSupportedRecorderMime();
     segmentSeqRef.current = Math.floor(Date.now() / 1000);
+    consecutiveSegmentFailuresRef.current = 0;
     setSegmentsSent(0);
     segmentLoopActiveRef.current = true;
     setBroadcastingCamera(true);
@@ -438,12 +529,40 @@ export function LiveStudioPanel({
 
   const handleUploadLiveVideoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !user) return;
+    if (!isSupportedVideoFile(file)) {
+      setErrorMsg('দয়া করে সঠিক ভিডিও ফাইল (MP4, WebM, MOV) বেছে নিন।');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 38 * 1024 * 1024) {
+      setErrorMsg('ভিডিও ফাইল ৩৮ এমবি-র কম হতে হবে। বড় লাইভ ভিডিওর জন্য YouTube Live বা Facebook Live লিংক ব্যবহার করুন।');
+      e.target.value = '';
+      return;
+    }
     setUploadingVideo(true);
     setErrorMsg(null);
+    setStatusMsg(null);
     try {
       const uploaded = await uploadMediaFile(file);
       setStreamUrl(uploaded.url);
+      try {
+        await setDoc(doc(db, 'media', `med_${Date.now()}`), {
+          url: uploaded.url,
+          storagePath: uploaded.storagePath,
+          type: 'video',
+          fileName: (file.name || 'live-video.mp4').slice(0, 200),
+          mimeType: uploaded.mimeType,
+          sizeBytes: uploaded.sizeBytes,
+          altText: (titleEn || titleBn || file.name || 'Live video').slice(0, 280),
+          caption: 'Live Broadcast Video',
+          copyrightCredit: 'SOMOY REPORT',
+          uploadedBy: user.uid,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // non-fatal media catalog error
+      }
       setStatusMsg('ভিডিও আপলোড সম্পন্ন হয়েছে! এখন "এই ভিডিওটি লাইভ হিসেবে পেইজে প্রচার করুন" চাপুন।');
       await onRefresh();
     } catch (err) {
@@ -454,7 +573,6 @@ export function LiveStudioPanel({
     }
   };
 
-  const classifiedPreview = classifyVideoSource(streamUrl);
   const formattedClock = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(
     elapsedSec % 60
   ).padStart(2, '0')}`;
@@ -673,15 +791,50 @@ export function LiveStudioPanel({
               />
             </div>
 
-            {streamUrl && classifiedPreview.kind === 'embed' && (
+            {normalizedStreamUrl && classifiedPreview.kind === 'embed' && (
               <div className="aspect-video w-full max-w-2xl bg-black rounded overflow-hidden border border-slate-200">
                 <iframe
+                  key={classifiedPreview.src}
                   src={classifiedPreview.src}
                   title="Live Stream Preview"
                   allow="autoplay; encrypted-media; picture-in-picture"
                   allowFullScreen
                   className="w-full h-full border-0"
                 />
+              </div>
+            )}
+
+            {normalizedStreamUrl && classifiedPreview.kind === 'hls' && (
+              <div className="aspect-video w-full max-w-2xl bg-black rounded overflow-hidden border border-slate-200">
+                <video
+                  ref={hlsPreviewRef}
+                  controls
+                  muted
+                  playsInline
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            )}
+
+            {normalizedStreamUrl && classifiedPreview.kind === 'native' && (
+              <div className="aspect-video w-full max-w-2xl bg-black rounded overflow-hidden border border-slate-200">
+                <video
+                  src={previewResolvedMedia.resolvedSrc || classifiedPreview.src}
+                  controls
+                  muted
+                  playsInline
+                  onError={() => void previewResolvedMedia.handleMediaError()}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            )}
+
+            {normalizedStreamUrl && classifiedPreview.kind === 'none' && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <div>
+                  এই লিংকটি এমবেড প্লেয়ার ছাড়া বাহ্যিক লাইভ লিংক কার্ড হিসেবে পেইজে দেখানো হবে। পোর্টালে সরাসরি ভিডিও চালাতে YouTube Live ভিডিওর মূল লিংক (<span className="font-mono">youtube.com/live/...</span> বা <span className="font-mono">youtube.com/watch?v=...</span>) অথবা Facebook <span className="font-mono">/videos/...</span> বা <span className="font-mono">.m3u8</span> লিংক দিন।
+                </div>
               </div>
             )}
 
@@ -693,7 +846,7 @@ export function LiveStudioPanel({
                 className="px-5 py-2.5 text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white rounded inline-flex items-center gap-2 disabled:opacity-50"
               >
                 <Radio className="w-4 h-4" />
-                <span>{isLive ? 'লাইভ আপডেট করুন' : 'এখনই পেইজে লাইভ প্রচার করুন'}</span>
+                <span>{saving ? 'চালু হচ্ছে...' : isLive ? 'লাইভ আপডেট করুন' : 'এখনই পেইজে লাইভ প্রচার করুন'}</span>
               </button>
               {isLive && (
                 <button
@@ -786,17 +939,17 @@ export function LiveStudioPanel({
                   type="button"
                   disabled={saving}
                   onClick={() => void handleGoLiveWithCamera()}
-                  className="px-5 py-2.5 text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white rounded inline-flex items-center gap-2"
+                  className="px-5 py-2.5 text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white rounded inline-flex items-center gap-2 disabled:opacity-50"
                 >
                   <Radio className="w-4 h-4" />
-                  <span>সরাসরি ক্যামেরা লাইভ শুরু করুন (GO LIVE)</span>
+                  <span>{saving ? 'লাইভ চালু হচ্ছে...' : 'সরাসরি ক্যামেরা লাইভ শুরু করুন (GO LIVE)'}</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => void handleStopAllLive()}
-                  className="px-5 py-2.5 text-xs font-bold bg-slate-900 hover:bg-black text-white rounded inline-flex items-center gap-2"
+                  className="px-5 py-2.5 text-xs font-bold bg-slate-900 hover:bg-black text-white rounded inline-flex items-center gap-2 disabled:opacity-50"
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
                   <span>ক্যামেরা লাইভ বন্ধ করুন</span>
@@ -854,6 +1007,19 @@ export function LiveStudioPanel({
               />
             </div>
 
+            {normalizedStreamUrl && (
+              <div className="aspect-video w-full max-w-2xl bg-black rounded overflow-hidden border border-slate-200">
+                <video
+                  src={previewResolvedMedia.resolvedSrc || normalizedStreamUrl}
+                  controls
+                  muted
+                  playsInline
+                  onError={() => void previewResolvedMedia.handleMediaError()}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
@@ -862,7 +1028,7 @@ export function LiveStudioPanel({
                 className="px-5 py-2.5 text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white rounded inline-flex items-center gap-2 disabled:opacity-50"
               >
                 <Radio className="w-4 h-4" />
-                <span>এই ভিডিওটি লাইভ হিসেবে পেইজে প্রচার করুন</span>
+                <span>{saving ? 'প্রচার হচ্ছে...' : 'এই ভিডিওটি লাইভ হিসেবে পেইজে প্রচার করুন'}</span>
               </button>
               {isLive && (
                 <button
@@ -875,6 +1041,22 @@ export function LiveStudioPanel({
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {(statusMsg || errorMsg) && (
+          <div className="pt-2">
+            {statusMsg && (
+              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded text-xs text-emerald-900 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{statusMsg}</span>
+              </div>
+            )}
+            {errorMsg && (
+              <div className="p-2.5 bg-red-50 border border-red-200 rounded text-xs text-red-800 break-words whitespace-pre-wrap overflow-hidden">
+                {errorMsg}
+              </div>
+            )}
           </div>
         )}
       </div>

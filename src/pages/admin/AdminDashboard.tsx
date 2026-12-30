@@ -856,22 +856,38 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
         {/* Mobile Nav Drawer */}
         {mobileNavOpen && (
           <div className="lg:hidden bg-white border-b border-slate-200 p-3 grid grid-cols-2 gap-1.5">
-            {NAV_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (item.id === 'create') setEditingArticle(null);
-                  setActiveTab(item.id);
-                  setMobileNavOpen(false);
-                }}
-                className={`text-left px-3 py-2 text-xs rounded ${
-                  activeTab === item.id ? 'bg-blue-50 font-bold text-[#0B1B36]' : 'text-slate-600'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+            {NAV_ITEMS.map((item) => {
+              const pendingApprovalCount =
+                item.id === 'ai_desk'
+                  ? articles.filter((a) => a.status === 'pending_review').length + serverPendingDrafts.length
+                  : 0;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (item.id === 'create') setEditingArticle(null);
+                    setActiveTab(item.id);
+                    setMobileNavOpen(false);
+                  }}
+                  className={`flex items-center justify-between gap-1.5 text-left px-3 py-2 text-xs rounded ${
+                    activeTab === item.id ? 'bg-blue-50 font-bold text-[#0B1B36]' : 'text-slate-600'
+                  }`}
+                >
+                  <span className="truncate">{item.label}</span>
+                  {pendingApprovalCount > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-500 text-white rounded-full shrink-0">
+                      {pendingApprovalCount}
+                    </span>
+                  )}
+                  {item.id === 'live_studio' && liveStream?.isLive && (
+                    <span className="px-1.5 py-0.5 text-[9px] font-bold bg-[#B91C1C] text-white rounded-full animate-pulse shrink-0">
+                      LIVE
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         )}
 

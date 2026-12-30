@@ -1,10 +1,20 @@
 import React, { useState } from 'react';
-import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
 import { ArrowDown, ArrowUp, Edit3, Plus, Trash2 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { clampText, toSlug } from '../../lib/sanitize';
 import type { Author, Category, TagItem } from '../../types/news';
+
+function toValidTimestamp(val: unknown): Timestamp | null {
+  if (!val || typeof val !== 'object') return null;
+  const obj = val as { toMillis?: unknown; seconds?: number; nanoseconds?: number };
+  if (typeof obj.toMillis === 'function') return val as Timestamp;
+  if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+    return new Timestamp(obj.seconds, Number(obj.nanoseconds || 0));
+  }
+  return null;
+}
 
 interface TaxonomyAuthorsPanelProps {
   mode: 'categories' | 'tags' | 'authors';
@@ -54,6 +64,7 @@ export function TaxonomyAuthorsPanel({
 
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const resetCategoryForm = () => {
     setCatEditId(null);
@@ -75,9 +86,15 @@ export function TaxonomyAuthorsPanel({
     if (!isAdmin || !catNameEn.trim() || !catNameBn.trim()) return;
     setSaving(true);
     setStatusMsg(null);
+    setErrorMsg(null);
     const id = catEditId || `cat_${Date.now().toString(36)}`;
     const existingCat = categories.find((c) => c.id === catEditId);
     try {
+      const remoteSnap = await getDoc(doc(db, 'categories', id)).catch(() => null);
+      const existingCreatedAt =
+        toValidTimestamp(remoteSnap?.exists() ? remoteSnap.data()?.createdAt : existingCat?.createdAt) ||
+        serverTimestamp();
+
       await setDoc(doc(db, 'categories', id), {
         nameBn: clampText(catNameBn, 80),
         nameEn: clampText(catNameEn, 80),
@@ -91,43 +108,85 @@ export function TaxonomyAuthorsPanel({
         isVisible: catVisible,
         inMainNav: catMainNav,
         order: existingCat?.order ?? categories.length + 1,
-        createdAt: existingCat?.createdAt || serverTimestamp(),
+        createdAt: existingCreatedAt,
         updatedAt: serverTimestamp(),
       });
       resetCategoryForm();
       await Promise.all([onRefresh(), refreshPortalData()]);
       setStatusMsg('Category saved.');
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `categories/${id}`);
+      try {
+        handleFirestoreError(error, OperationType.WRITE, `categories/${id}`);
+      } catch (formatted) {
+        setErrorMsg(formatted instanceof Error ? formatted.message : 'ক্যাটাগরি সেভ করতে ব্যর্থ হয়েছে।');
+      }
     } finally {
       setSaving(false);
     }
   };
 
+  const upsertCategoryOrder = async (cat: Category, nextOrder: number) => {
+    const ref = doc(db, 'categories', cat.id);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, { order: nextOrder, updatedAt: serverTimestamp() });
+      return;
+    }
+    await setDoc(ref, {
+      nameBn: clampText(cat.nameBn, 80),
+      nameEn: clampText(cat.nameEn, 80),
+      slug: toSlug(cat.slug || cat.nameEn).slice(0, 80),
+      descriptionBn: clampText(cat.descriptionBn || '', 500),
+      descriptionEn: clampText(cat.descriptionEn || '', 500),
+      parentId: clampText(cat.parentId || '', 128),
+      imageUrl: clampText(cat.imageUrl || '', 1000),
+      seoTitle: clampText(cat.seoTitle || '', 160),
+      seoDescription: clampText(cat.seoDescription || '', 320),
+      isVisible: Boolean(cat.isVisible),
+      inMainNav: Boolean(cat.inMainNav),
+      order: nextOrder,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  };
+
   const handleMoveCategory = async (cat: Category, dir: -1 | 1) => {
     if (!isAdmin) return;
+    setErrorMsg(null);
     const sorted = [...categories].sort((a, b) => a.order - b.order);
     const idx = sorted.findIndex((c) => c.id === cat.id);
     const swapIdx = idx + dir;
     if (swapIdx < 0 || swapIdx >= sorted.length) return;
     const neighbor = sorted[swapIdx];
-    await Promise.all([
-      updateDoc(doc(db, 'categories', cat.id), { order: neighbor.order, updatedAt: serverTimestamp() }),
-      updateDoc(doc(db, 'categories', neighbor.id), { order: cat.order, updatedAt: serverTimestamp() }),
-    ]);
-    await Promise.all([onRefresh(), refreshPortalData()]);
+    try {
+      await Promise.all([
+        upsertCategoryOrder(cat, neighbor.order),
+        upsertCategoryOrder(neighbor, cat.order),
+      ]);
+      await Promise.all([onRefresh(), refreshPortalData()]);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'ক্যাটাগরির ক্রম পরিবর্তন করতে ব্যর্থ হয়েছে।');
+    }
   };
 
   const handleDeleteCategory = async (id: string) => {
     if (!isAdmin) return;
-    await deleteDoc(doc(db, 'categories', id));
-    await Promise.all([onRefresh(), refreshPortalData()]);
+    setErrorMsg(null);
+    try {
+      await deleteDoc(doc(db, 'categories', id));
+      await Promise.all([onRefresh(), refreshPortalData()]);
+      setStatusMsg('Category deleted.');
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'ক্যাটাগরি মুছতে ব্যর্থ হয়েছে।');
+    }
   };
 
   const handleSaveTag = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!tagNameEn.trim() || !tagNameBn.trim()) return;
     setSaving(true);
+    setStatusMsg(null);
+    setErrorMsg(null);
     const id = `tag_${Date.now().toString(36)}`;
     try {
       await setDoc(doc(db, 'tags', id), {
@@ -144,7 +203,11 @@ export function TaxonomyAuthorsPanel({
       await Promise.all([onRefresh(), refreshPortalData()]);
       setStatusMsg('Tag created.');
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `tags/${id}`);
+      try {
+        handleFirestoreError(error, OperationType.CREATE, `tags/${id}`);
+      } catch (formatted) {
+        setErrorMsg(formatted instanceof Error ? formatted.message : 'ট্যাগ তৈরি করতে ব্যর্থ হয়েছে।');
+      }
     } finally {
       setSaving(false);
     }
@@ -154,9 +217,12 @@ export function TaxonomyAuthorsPanel({
     e.preventDefault();
     if (!isAdmin || !authNameEn.trim() || !authNameBn.trim()) return;
     setSaving(true);
+    setStatusMsg(null);
+    setErrorMsg(null);
     const id = authEditId || `auth_${Date.now().toString(36)}`;
     const existingAuth = authors.find((a) => a.id === authEditId);
     try {
+      const existingCreatedAt = toValidTimestamp(existingAuth?.createdAt) || serverTimestamp();
       await setDoc(doc(db, 'authors', id), {
         nameBn: clampText(authNameBn, 120),
         nameEn: clampText(authNameEn, 120),
@@ -166,7 +232,7 @@ export function TaxonomyAuthorsPanel({
         bioEn: clampText(authBioEn, 600),
         avatarUrl: clampText(authAvatar, 1000),
         isActive: true,
-        createdAt: existingAuth?.createdAt || serverTimestamp(),
+        createdAt: existingCreatedAt,
       });
       setAuthEditId(null);
       setAuthNameBn('');
@@ -177,7 +243,11 @@ export function TaxonomyAuthorsPanel({
       await Promise.all([onRefresh(), refreshPortalData()]);
       setStatusMsg('Author profile saved.');
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `authors/${id}`);
+      try {
+        handleFirestoreError(error, OperationType.WRITE, `authors/${id}`);
+      } catch (formatted) {
+        setErrorMsg(formatted instanceof Error ? formatted.message : 'লেখকের তথ্য সেভ করতে ব্যর্থ হয়েছে।');
+      }
     } finally {
       setSaving(false);
     }
@@ -195,6 +265,7 @@ export function TaxonomyAuthorsPanel({
             {catEditId ? 'Edit Category' : 'Add Category / Subcategory'}
           </h2>
           {statusMsg && <p className="text-xs text-emerald-700">{statusMsg}</p>}
+          {errorMsg && <p className="text-xs text-red-700 break-words">{errorMsg}</p>}
           <div className="grid grid-cols-2 gap-3">
             <input
               type="text"
@@ -365,6 +436,8 @@ export function TaxonomyAuthorsPanel({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <form onSubmit={handleSaveTag} className="lg:col-span-4 bg-white border border-slate-200 rounded-lg p-5 space-y-3 h-fit">
           <h2 className="text-sm font-bold text-[#0B1B36]">Add Topic Tag</h2>
+          {statusMsg && <p className="text-xs text-emerald-700">{statusMsg}</p>}
+          {errorMsg && <p className="text-xs text-red-700 break-words">{errorMsg}</p>}
           <input
             type="text"
             required
@@ -419,8 +492,13 @@ export function TaxonomyAuthorsPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      await deleteDoc(doc(db, 'tags', tg.id));
-                      await Promise.all([onRefresh(), refreshPortalData()]);
+                      setErrorMsg(null);
+                      try {
+                        await deleteDoc(doc(db, 'tags', tg.id));
+                        await Promise.all([onRefresh(), refreshPortalData()]);
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'ট্যাগ মুছতে ব্যর্থ হয়েছে।');
+                      }
                     }}
                     className="p-1 text-red-600"
                   >
@@ -442,6 +520,8 @@ export function TaxonomyAuthorsPanel({
         <h2 className="text-sm font-bold text-[#0B1B36]">
           {authEditId ? 'Edit Author Profile' : 'Add Author / Correspondent'}
         </h2>
+        {statusMsg && <p className="text-xs text-emerald-700">{statusMsg}</p>}
+        {errorMsg && <p className="text-xs text-red-700 break-words">{errorMsg}</p>}
         <input
           type="text"
           required
@@ -527,8 +607,13 @@ export function TaxonomyAuthorsPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      await deleteDoc(doc(db, 'authors', a.id));
-                      await Promise.all([onRefresh(), refreshPortalData()]);
+                      setErrorMsg(null);
+                      try {
+                        await deleteDoc(doc(db, 'authors', a.id));
+                        await Promise.all([onRefresh(), refreshPortalData()]);
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'লেখক মুছতে ব্যর্থ হয়েছে।');
+                      }
                     }}
                     className="p-1.5 text-red-600 hover:bg-red-50 rounded"
                   >

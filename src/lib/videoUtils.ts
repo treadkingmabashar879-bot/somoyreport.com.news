@@ -9,11 +9,31 @@ export type ClassifiedVideoSource =
 const NATIVE_VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|ogv|ogg|3gp)(?:$|[?#])/i;
 const HLS_STREAM_EXT_RE = /\.m3u8(?:$|[?#])/i;
 
+export function normalizeStreamUrl(rawUrl?: string | null): string {
+  if (!rawUrl) return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('/') ||
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('firestore:')
+  ) {
+    return trimmed;
+  }
+  if (/^(?:www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:[/:?#]|$)/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
 export function extractYouTubeId(rawUrl?: string | null): string | null {
-  if (!rawUrl || !isSafeUrl(rawUrl)) return null;
+  const normalized = normalizeStreamUrl(rawUrl);
+  if (!normalized || !isSafeUrl(normalized)) return null;
   try {
     const parsed = new URL(
-      rawUrl.trim(),
+      normalized,
       typeof window !== 'undefined' ? window.location.origin : 'https://localhost'
     );
     const host = parsed.hostname.toLowerCase();
@@ -30,6 +50,8 @@ export function extractYouTubeId(rawUrl?: string | null): string | null {
       videoId = parsed.pathname.replace('/shorts/', '').split('/')[0] || '';
     } else if (parsed.pathname.startsWith('/live/')) {
       videoId = parsed.pathname.replace('/live/', '').split('/')[0] || '';
+    } else if (parsed.pathname.startsWith('/v/')) {
+      videoId = parsed.pathname.replace('/v/', '').split('/')[0] || '';
     } else {
       videoId = parsed.searchParams.get('v') || '';
     }
@@ -54,19 +76,24 @@ export function withVideoPreviewFrame(src: string): string {
 }
 
 export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSource {
-  if (!rawUrl || !isSafeUrl(rawUrl)) return { kind: 'none' };
-  const trimmed = rawUrl.trim();
+  const normalized = normalizeStreamUrl(rawUrl);
+  if (!normalized) return { kind: 'none' };
+  if (!normalized.startsWith('firestore:') && !isSafeUrl(normalized)) return { kind: 'none' };
 
-  if (HLS_STREAM_EXT_RE.test(trimmed)) {
-    return { kind: 'hls', src: trimmed };
+  if (HLS_STREAM_EXT_RE.test(normalized)) {
+    return { kind: 'hls', src: normalized };
   }
 
   // Direct uploaded files or direct MP4/WebM/MOV/M4V/OGG links
-  if (NATIVE_VIDEO_EXT_RE.test(trimmed)) {
-    return { kind: 'native', src: trimmed };
+  if (
+    normalized.startsWith('firestore:') ||
+    normalized.startsWith('/uploads/') ||
+    NATIVE_VIDEO_EXT_RE.test(normalized)
+  ) {
+    return { kind: 'native', src: normalized };
   }
 
-  const ytId = extractYouTubeId(trimmed);
+  const ytId = extractYouTubeId(normalized);
   if (ytId) {
     return {
       kind: 'embed',
@@ -77,7 +104,7 @@ export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSour
   // Convert common Vimeo and Facebook Live/Video share URLs into safe embed URLs
   try {
     const parsed = new URL(
-      trimmed,
+      normalized,
       typeof window !== 'undefined' ? window.location.origin : 'https://localhost'
     );
     const host = parsed.hostname.toLowerCase();
@@ -107,10 +134,13 @@ export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSour
       (host.includes('facebook.com') || host.includes('fb.watch')) &&
       !parsed.pathname.includes('/plugins/video.php')
     ) {
+      if (parsed.pathname.startsWith('/share/')) {
+        return { kind: 'none' };
+      }
       return {
         kind: 'embed',
         src: `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(
-          trimmed
+          normalized
         )}&show_text=false&width=1280`,
       };
     }
@@ -118,5 +148,5 @@ export function classifyVideoSource(rawUrl?: string | null): ClassifiedVideoSour
     // fall through
   }
 
-  return { kind: 'embed', src: trimmed };
+  return { kind: 'embed', src: normalized };
 }

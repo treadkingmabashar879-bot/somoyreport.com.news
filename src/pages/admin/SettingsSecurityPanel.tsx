@@ -80,6 +80,7 @@ export function SettingsSecurityPanel({
   const [selectedLegalKey, setSelectedLegalKey] = useState<LegalPageKey>('about');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [serverStats, setServerStats] = useState<{ todayVisitors: number; totalViews: number } | null>(null);
   const [adminInvites, setAdminInvites] = useState<AdminInvite[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
@@ -117,6 +118,7 @@ export function SettingsSecurityPanel({
     if (!isSuperAdmin) return;
     setSaving(true);
     setSavedNotice(null);
+    setErrorMsg(null);
     try {
       const normalizeSocialUrl = (raw?: string): string => {
         const trimmed = (raw || '').trim().slice(0, 300);
@@ -155,7 +157,11 @@ export function SettingsSecurityPanel({
       await refreshPortalData();
       setSavedNotice('Settings saved and synchronized.');
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'settings/portal_config');
+      try {
+        handleFirestoreError(error, OperationType.WRITE, 'settings/portal_config');
+      } catch (formatted) {
+        setErrorMsg(formatted instanceof Error ? formatted.message : 'সেটিংস সেভ করতে ব্যর্থ হয়েছে।');
+      }
     } finally {
       setSaving(false);
     }
@@ -386,8 +392,13 @@ export function SettingsSecurityPanel({
                         type="button"
                         title="Revoke invite"
                         onClick={async () => {
-                          await deleteDoc(doc(db, 'admin_invites', inv.id));
-                          await loadAdminInvites();
+                          setErrorMsg(null);
+                          try {
+                            await deleteDoc(doc(db, 'admin_invites', inv.id));
+                            await loadAdminInvites();
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : 'ইনভাইট বাতিল করতে ব্যর্থ হয়েছে।');
+                          }
                         }}
                         className="text-slate-400 hover:text-red-600"
                       >
@@ -398,6 +409,12 @@ export function SettingsSecurityPanel({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="p-3 bg-red-50 border border-red-200 text-red-800 text-xs rounded break-words">
+            {errorMsg}
           </div>
         )}
 
@@ -421,11 +438,16 @@ export function SettingsSecurityPanel({
                       <select
                         value={u.role}
                         onChange={async (e) => {
-                          await updateDoc(doc(db, 'users', u.uid), {
-                            role: e.target.value as UserRole,
-                            updatedAt: serverTimestamp(),
-                          });
-                          await onRefresh();
+                          setErrorMsg(null);
+                          try {
+                            await updateDoc(doc(db, 'users', u.uid), {
+                              role: e.target.value as UserRole,
+                              updatedAt: serverTimestamp(),
+                            });
+                            await onRefresh();
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : 'রোল আপডেট করতে ব্যর্থ হয়েছে।');
+                          }
                         }}
                         className="px-2 py-1 border border-slate-200 rounded bg-white text-xs"
                       >
@@ -445,11 +467,16 @@ export function SettingsSecurityPanel({
                       <button
                         type="button"
                         onClick={async () => {
-                          await updateDoc(doc(db, 'users', u.uid), {
-                            status: u.status === 'active' ? 'suspended' : 'active',
-                            updatedAt: serverTimestamp(),
-                          });
-                          await onRefresh();
+                          setErrorMsg(null);
+                          try {
+                            await updateDoc(doc(db, 'users', u.uid), {
+                              status: u.status === 'active' ? 'suspended' : 'active',
+                              updatedAt: serverTimestamp(),
+                            });
+                            await onRefresh();
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : 'স্ট্যাটাস আপডেট করতে ব্যর্থ হয়েছে।');
+                          }
                         }}
                         className="px-2 py-1 border border-slate-200 rounded text-[11px]"
                       >
@@ -529,6 +556,7 @@ export function SettingsSecurityPanel({
         </div>
 
         {savedNotice && <div className="text-xs text-emerald-700 font-medium">{savedNotice}</div>}
+        {errorMsg && <div className="text-xs text-red-700 font-medium break-words">{errorMsg}</div>}
 
         <div className="divide-y divide-slate-100 text-xs">
           {sectionsList.map((sec, idx) => (
@@ -587,6 +615,7 @@ export function SettingsSecurityPanel({
               <CheckCircle2 className="w-4 h-4" /> {savedNotice}
             </div>
           )}
+          {errorMsg && <div className="text-xs text-red-700 font-medium break-words">{errorMsg}</div>}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div>
@@ -740,6 +769,7 @@ export function SettingsSecurityPanel({
       </div>
 
       {savedNotice && <div className="text-xs text-emerald-700 font-medium">{savedNotice}</div>}
+      {errorMsg && <div className="text-xs text-red-700 font-medium break-words">{errorMsg}</div>}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
         <div>

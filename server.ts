@@ -529,6 +529,12 @@ const SERVER_BOOTSTRAPPED_ADMIN_EMAILS = new Set([
   'somoyreport.news@gmail.com',
 ]);
 
+const SERVER_BOOTSTRAPPED_ADMIN_UIDS = new Set([
+  'j4mF7mgAlPS5S9Se5Q3ID6Qds9w2',
+  'UVTS9B7elYRu4BLdsZr7vj8jEs83',
+  'VR7OmFApVISiSwSgmkGrlTxoyCJ3',
+]);
+
 async function verifyFirebaseAdminFromRequest(
   req: express.Request
 ): Promise<{ ok: boolean; uid?: string; email?: string; error?: string }> {
@@ -570,15 +576,17 @@ async function verifyFirebaseAdminFromRequest(
       '';
     const email = rawEmail.trim().toLowerCase();
     const uid = (u?.localId || '').trim();
+    const isBootstrapUid = SERVER_BOOTSTRAPPED_ADMIN_UIDS.has(uid);
     const isVerified = Boolean(
-      u?.emailVerified ||
-        u?.providerUserInfo?.some((p) => p?.providerId === 'google.com' && Boolean(p?.email))
+      isBootstrapUid ||
+        u?.emailVerified ||
+        u?.providerUserInfo?.some((p) => p?.providerId === 'google.com')
     );
     if (!uid || !isVerified) {
       return { ok: false, error: 'Verified Google account required.' };
     }
 
-    let authorized = SERVER_BOOTSTRAPPED_ADMIN_EMAILS.has(email);
+    let authorized = isBootstrapUid || SERVER_BOOTSTRAPPED_ADMIN_EMAILS.has(email);
     if (!authorized) {
       const userDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         firebaseConfig.projectId

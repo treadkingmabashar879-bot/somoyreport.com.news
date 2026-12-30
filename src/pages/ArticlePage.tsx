@@ -52,6 +52,7 @@ import {
 import { hydrateMediaBlobToObjectUrl, useResolvedMediaSrc } from '../lib/mediaBlobResolver';
 import { buildArticleSharePath, pickArticleSocialImage, resolvePublicOrigin } from '../lib/publicUrl';
 import { isSafeUrl, sanitizeHtml } from '../lib/sanitize';
+import { toTimestampMs } from '../lib/searchIndex';
 import { classifyVideoSource } from '../lib/videoUtils';
 import type { Article, CommentItem } from '../types/news';
 
@@ -192,7 +193,16 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
               orderBy('createdAt', 'desc'),
               limit(30)
             )
-          ).catch(() => null),
+          ).catch(() =>
+            getDocs(
+              query(
+                collection(db, 'comments'),
+                where('articleId', '==', art.id),
+                where('status', '==', 'approved'),
+                limit(30)
+              )
+            ).catch(() => null)
+          ),
         ]);
 
         if (!active) return;
@@ -221,7 +231,10 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
         );
 
         if (commSnap) {
-          setComments(commSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CommentItem, 'id'>) })));
+          const loadedComments = commSnap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<CommentItem, 'id'>) }))
+            .sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
+          setComments(loadedComments);
         }
       } catch (error) {
         const cleanId = (articleId || '').trim();

@@ -29,7 +29,14 @@ service cloud.firestore {
     function isVerifiedUser() {
       return isSignedIn() && (
         ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
-        ('firebase' in request.auth.token && request.auth.token.firebase is map && 'sign_in_provider' in request.auth.token.firebase && request.auth.token.firebase.sign_in_provider == 'google.com')
+        (
+          'firebase' in request.auth.token &&
+          request.auth.token.firebase is map &&
+          (
+            ('sign_in_provider' in request.auth.token.firebase && request.auth.token.firebase.sign_in_provider == 'google.com') ||
+            ('identities' in request.auth.token.firebase && request.auth.token.firebase.identities is map && 'google.com' in request.auth.token.firebase.identities)
+          )
+        )
       );
     }
 
@@ -53,7 +60,18 @@ service cloud.firestore {
     function tokenEmail() {
       return ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.size() > 0)
         ? request.auth.token.email
-        : request.auth.token.firebase.identities.email[0];
+        : (
+            'firebase' in request.auth.token &&
+            request.auth.token.firebase is map &&
+            'identities' in request.auth.token.firebase &&
+            request.auth.token.firebase.identities is map &&
+            'email' in request.auth.token.firebase.identities &&
+            request.auth.token.firebase.identities.email is list &&
+            request.auth.token.firebase.identities.email.size() > 0 &&
+            request.auth.token.firebase.identities.email[0] is string
+          )
+          ? request.auth.token.firebase.identities.email[0]
+          : '';
     }
 
     function isOwner(userId) {
@@ -61,17 +79,17 @@ service cloud.firestore {
     }
 
     function isBootstrappedSuperAdmin() {
-      return isVerifiedUser() && (
-        (hasTokenEmail() && tokenEmail().lower() in [
-          'treadkingmabashar879@gmail.com',
-          'mahmudreaz43@gmail.com',
-          'somoyreport.news@gmail.com'
-        ]) ||
+      return isSignedIn() && (
         request.auth.uid in [
           'j4mF7mgAlPS5S9Se5Q3ID6Qds9w2',
           'UVTS9B7elYRu4BLdsZr7vj8jEs83',
           'VR7OmFApVISiSwSgmkGrlTxoyCJ3'
-        ]
+        ] ||
+        (isVerifiedUser() && hasTokenEmail() && tokenEmail().lower() in [
+          'treadkingmabashar879@gmail.com',
+          'mahmudreaz43@gmail.com',
+          'somoyreport.news@gmail.com'
+        ])
       );
     }
 
@@ -437,7 +455,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(userId) && isVerifiedUser() && isValidUser(incoming()) && (
+      allow create: if isValidId(userId) && isValidUser(incoming()) && (
         isSuperAdmin() || (
           isOwner(userId) &&
           incoming().uid == request.auth.uid &&
@@ -455,7 +473,7 @@ service cloud.firestore {
           )
         )
       );
-      allow update: if isValidId(userId) && isVerifiedUser() && isValidUser(incoming()) &&
+      allow update: if isValidId(userId) && isValidUser(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (

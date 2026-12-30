@@ -32,12 +32,13 @@ import {
   uploadMediaFile,
 } from '../../lib/mediaUpload';
 import { clampText, isSafeUrl, toSlug } from '../../lib/sanitize';
+import { computePublishedYear, extractSearchTokens } from '../../lib/searchIndex';
 import {
   EDITORIAL_SLIDER_TAG,
   selectEditorialSlides,
   SLIDER_DESK_ATTRIBUTION,
 } from '../../lib/slider';
-import { classifyVideoSource } from '../../lib/videoUtils';
+import { classifyVideoSource, normalizeStreamUrl } from '../../lib/videoUtils';
 import type { Article, Author, Category, MediaItem } from '../../types/news';
 
 interface SliderManagerPanelProps {
@@ -222,7 +223,8 @@ export function SliderManagerPanel({
       return;
     }
 
-    if (videoUrl.trim() && !isSafeUrl(videoUrl.trim())) {
+    const cleanVideoUrl = normalizeStreamUrl(videoUrl);
+    if (cleanVideoUrl && !cleanVideoUrl.startsWith('firestore:') && !isSafeUrl(cleanVideoUrl)) {
       setStatusMsg({ type: 'err', text: 'ভিডিও URL টি সঠিক নয়।' });
       return;
     }
@@ -252,10 +254,23 @@ export function SliderManagerPanel({
         'Editorial Desk';
 
       const articleId = `art_${Date.now().toString(36)}`;
-      const hasVideo = Boolean(videoUrl.trim());
+      const cleanVideo = normalizeStreamUrl(videoUrl);
+      const hasVideo = Boolean(cleanVideo);
       const bnText = headlineBn.trim();
       const enText = headlineEn.trim();
       const summaryText = summaryBn.trim() || bnText || enText;
+      const publishedYear = computePublishedYear({});
+      const searchTokens = extractSearchTokens({
+        slug: finalSlug,
+        headlineBn: clampText(bnText, 300),
+        headlineEn: clampText(enText, 300),
+        summaryBn: clampText(summaryText, 1000),
+        summaryEn: clampText(enText || summaryText, 1000),
+        categorySlug: categorySlug || 'bangladesh',
+        tags: [EDITORIAL_SLIDER_TAG],
+        authorName: clampText(authorName, 120),
+        publishedYear,
+      });
 
       await setDoc(doc(db, 'articles', articleId), {
         slug: finalSlug,
@@ -291,8 +306,10 @@ export function SliderManagerPanel({
         viewsCount: 0,
         correctionNotice: '',
         formatType: hasVideo ? 'video' : 'article',
-        videoUrl: clampText(videoUrl.trim(), 1000),
+        videoUrl: clampText(cleanVideo, 1000),
         galleryImages: [],
+        publishedYear,
+        searchTokens,
         createdBy: user.uid,
         publishedAt: serverTimestamp(),
         createdAt: serverTimestamp(),
@@ -327,6 +344,7 @@ export function SliderManagerPanel({
   const handlePinToHero = async (art: Article) => {
     if (!isAdmin) return;
     setUpdatingId(art.id);
+    setStatusMsg(null);
     try {
       // Ensure selected slide is first by keeping only it as 'hero' within slider items
       const othersToDemote = activeSlides.filter(
@@ -353,7 +371,13 @@ export function SliderManagerPanel({
         homepagePlacement: 'hero',
         updatedAt: serverTimestamp(),
       });
+      setStatusMsg({ type: 'ok', text: 'নির্বাচিত স্লাইডটি প্রথমে পিন করা হয়েছে।' });
       await onRefresh();
+    } catch (err) {
+      setStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'প্রথম স্লাইড আপডেট করতে সমস্যা হয়েছে।',
+      });
     } finally {
       setUpdatingId(null);
     }
@@ -362,6 +386,7 @@ export function SliderManagerPanel({
   const handleDemoteFromSlider = async (art: Article) => {
     if (!isAdmin) return;
     setUpdatingId(art.id);
+    setStatusMsg(null);
     try {
       const cleanedTags = (art.tags || []).filter((t) => t !== EDITORIAL_SLIDER_TAG);
       await updateDoc(doc(db, 'articles', art.id), {
@@ -372,7 +397,13 @@ export function SliderManagerPanel({
         homepagePlacement: 'standard',
         updatedAt: serverTimestamp(),
       });
+      setStatusMsg({ type: 'ok', text: 'স্লাইডটি ৪:৩ স্লাইডার থেকে সরানো হয়েছে।' });
       await onRefresh();
+    } catch (err) {
+      setStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'স্লাইডটি সরাতে সমস্যা হয়েছে।',
+      });
     } finally {
       setUpdatingId(null);
     }
@@ -400,6 +431,11 @@ export function SliderManagerPanel({
         text: 'নির্বাচিত সংবাদটি ৪:৩ স্লাইডারে যুক্ত করা হয়েছে।',
       });
       await onRefresh();
+    } catch (err) {
+      setStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'সংবাদটি স্লাইডারে যুক্ত করতে সমস্যা হয়েছে।',
+      });
     } finally {
       setUpdatingId(null);
     }

@@ -53,6 +53,7 @@ export function AdminOverview({
   const { user, isSuperAdmin, isAdmin, refreshPortalData } = usePortal();
   const [seeding, setSeeding] = useState(false);
   const [seedMessage, setSeedMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [serverVisits, setServerVisits] = useState<{ todayVisitors: number; totalViews: number } | null>(null);
   const [serverArticleViews, setServerArticleViews] = useState<Record<string, number>>({});
 
@@ -148,6 +149,7 @@ export function AdminOverview({
 
   const handleQuickApprovePublish = async (article: Article) => {
     if (!isAdmin) return;
+    setActionError(null);
     if (!article.featuredImage) {
       onOpenAiDesk();
       return;
@@ -162,10 +164,14 @@ export function AdminOverview({
         publishedAt: hasValidPub ? article.publishedAt : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      await onRefresh().catch(() => {});
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `articles/${article.id}`);
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `articles/${article.id}`);
+      } catch (formatted) {
+        setActionError(formatted instanceof Error ? formatted.message : 'সংবাদ প্রকাশ করতে সমস্যা হয়েছে।');
+      }
     }
-    await onRefresh().catch(() => {});
   };
 
   return (
@@ -223,6 +229,12 @@ export function AdminOverview({
       {seedMessage && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium rounded">
           {seedMessage}
+        </div>
+      )}
+
+      {actionError && (
+        <div className="p-3 bg-red-50 border border-red-200 text-red-800 text-xs font-medium rounded break-words">
+          {actionError}
         </div>
       )}
 

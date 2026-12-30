@@ -1,6 +1,6 @@
 import { doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { auth, db, storage } from './firebase';
+import { auth, db, isBootstrappedSuperAdminUid, storage } from './firebase';
 
 export function isSupportedVideoFile(file: File): boolean {
   const mime = (file.type || '').toLowerCase();
@@ -283,10 +283,8 @@ async function parseUploadResponse(resp: Response): Promise<{
 
 function isVerifiedAuthUser(currentUser: import('firebase/auth').User | null): boolean {
   if (!currentUser) return false;
-  if (currentUser.emailVerified) return true;
-  return Boolean(
-    currentUser.providerData?.some((p) => p?.providerId === 'google.com' && Boolean(p?.email))
-  );
+  if (currentUser.emailVerified || isBootstrappedSuperAdminUid(currentUser.uid)) return true;
+  return Boolean(currentUser.providerData?.some((p) => p?.providerId === 'google.com'));
 }
 
 function buildSafeStorageFileName(fileName: string, mimeType: string): string {
