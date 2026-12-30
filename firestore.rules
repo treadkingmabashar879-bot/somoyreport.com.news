@@ -535,7 +535,7 @@ service cloud.firestore {
             incoming().updatedAt == existing().updatedAt &&
             incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) &&
             incoming().viewsCount is number &&
-            incoming().viewsCount == existing().get('viewsCount', 0) + 1
+            incoming().viewsCount == ((('viewsCount' in existing()) && existing().viewsCount is number) ? existing().viewsCount : 0) + 1
           )
         );
       allow delete: if isValidId(articleId) && isAdmin();

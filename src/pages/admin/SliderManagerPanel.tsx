@@ -259,6 +259,11 @@ export function SliderManagerPanel({
       const bnText = headlineBn.trim();
       const enText = headlineEn.trim();
       const summaryText = summaryBn.trim() || bnText || enText;
+      const safeCategorySlug = toSlug(categorySlug || 'bangladesh') || 'bangladesh';
+      const rawAuthorId = selectedAuthor?.id || 'staff-author';
+      const safeAuthorId = /^[a-zA-Z0-9_-]{1,128}$/.test(rawAuthorId)
+        ? rawAuthorId
+        : 'staff-author';
       const publishedYear = computePublishedYear({});
       const searchTokens = extractSearchTokens({
         slug: finalSlug,
@@ -266,7 +271,7 @@ export function SliderManagerPanel({
         headlineEn: clampText(enText, 300),
         summaryBn: clampText(summaryText, 1000),
         summaryEn: clampText(enText || summaryText, 1000),
-        categorySlug: categorySlug || 'bangladesh',
+        categorySlug: safeCategorySlug,
         tags: [EDITORIAL_SLIDER_TAG],
         authorName: clampText(authorName, 120),
         publishedYear,
@@ -285,10 +290,10 @@ export function SliderManagerPanel({
         featuredImage: clampText(featuredImage.trim(), 1000),
         imageCaption: clampText(bnText || enText, 400),
         imageCredit: '',
-        categorySlug: categorySlug || 'bangladesh',
+        categorySlug: safeCategorySlug,
         subcategorySlug: '',
         tags: [EDITORIAL_SLIDER_TAG],
-        authorId: selectedAuthor?.id || 'staff-author',
+        authorId: safeAuthorId,
         authorName: clampText(authorName, 120),
         authorAvatar: clampText(selectedAuthor?.avatarUrl || '', 500),
         sourceAttribution: SLIDER_DESK_ATTRIBUTION,

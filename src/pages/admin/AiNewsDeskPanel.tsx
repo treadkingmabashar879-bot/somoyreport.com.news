@@ -21,6 +21,7 @@ import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { formatPortalDate } from '../../lib/i18n';
 import { isSupportedImageFile, uploadMediaFile } from '../../lib/mediaUpload';
 import { clampText, sanitizeHtml, toSlug } from '../../lib/sanitize';
+import { computePublishedYear, extractSearchTokens } from '../../lib/searchIndex';
 import type { Article, Category, MediaItem } from '../../types/news';
 
 interface AiNewsDeskPanelProps {
@@ -303,6 +304,21 @@ export function AiNewsDeskPanel({
         .filter(Boolean).length;
       const readingTime = Math.max(2, Math.min(120, Math.ceil(plainWords / 180)));
 
+      const safeCategorySlug = toSlug(draft.categorySlug || 'bangladesh') || 'bangladesh';
+      const safeTags = (draft.tags || []).slice(0, 12);
+      const publishedYear = computePublishedYear({});
+      const searchTokens = extractSearchTokens({
+        slug: safeSlug,
+        headlineBn: clampText(draft.headlineBn, 300),
+        headlineEn: clampText(draft.headlineEn, 300),
+        summaryBn: clampText(draft.summaryBn, 1000),
+        summaryEn: clampText(draft.summaryEn, 1000),
+        categorySlug: safeCategorySlug,
+        tags: safeTags,
+        authorName: 'Editorial Desk',
+        publishedYear,
+      });
+
       await setDoc(doc(db, 'articles', articleId), {
         slug: safeSlug,
         headlineBn: clampText(draft.headlineBn, 300),
@@ -316,9 +332,9 @@ export function AiNewsDeskPanel({
         featuredImage: clampText(chosenPhoto, 1000),
         imageCaption: clampText(localCaptions[draft.draftKey] || '', 400),
         imageCredit: '',
-        categorySlug: toSlug(draft.categorySlug || 'bangladesh') || 'bangladesh',
+        categorySlug: safeCategorySlug,
         subcategorySlug: '',
-        tags: (draft.tags || []).slice(0, 12),
+        tags: safeTags,
         authorId: 'ai-news-desk',
         authorName: 'Editorial Desk',
         authorAvatar: '',
@@ -339,6 +355,8 @@ export function AiNewsDeskPanel({
         formatType: 'article',
         videoUrl: '',
         galleryImages: [],
+        publishedYear,
+        searchTokens,
         createdBy: user.uid,
         publishedAt: serverTimestamp(),
         createdAt: serverTimestamp(),

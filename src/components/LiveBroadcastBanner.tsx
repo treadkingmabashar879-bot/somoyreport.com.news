@@ -177,6 +177,8 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
     }
   }, [muted]);
 
+  const streamStartMs = toTimestampMs(stream.startedAt) || toTimestampMs(stream.updatedAt);
+
   useEffect(() => {
     if (stream.mode !== 'camera' || !stream.isLive || collapsed) {
       cleanupCameraBuffers();
@@ -185,7 +187,6 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
 
     let cancelled = false;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
-    const streamStartMs = toTimestampMs(stream.startedAt) || toTimestampMs(stream.updatedAt);
     setCameraWaiting(true);
 
     const enqueueObjectUrl = (seq: number, objectUrl: string) => {
@@ -295,7 +296,7 @@ export function LiveBroadcastBanner({ stream, lang }: LiveBroadcastBannerProps) 
       if (pollTimer) clearTimeout(pollTimer);
       cleanupCameraBuffers();
     };
-  }, [stream.mode, stream.isLive, stream.startedAt, stream.updatedAt, collapsed, cleanupCameraBuffers, playNextCameraSegment]);
+  }, [stream.mode, stream.isLive, streamStartMs, collapsed, cleanupCameraBuffers, playNextCameraSegment]);
 
   if (!stream.isLive) return null;
 

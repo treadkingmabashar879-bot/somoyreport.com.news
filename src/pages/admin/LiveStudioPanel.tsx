@@ -195,17 +195,19 @@ export function LiveStudioPanel({
       : null
   );
 
+  const hlsPreviewSrc =
+    mode === 'stream_url' && classifiedPreview.kind === 'hls' ? classifiedPreview.src : '';
+
   // HLS preview player in studio
   useEffect(() => {
-    if (mode !== 'stream_url' || classifiedPreview.kind !== 'hls' || !hlsPreviewRef.current) {
+    if (!hlsPreviewSrc || !hlsPreviewRef.current) {
       return;
     }
     const videoEl = hlsPreviewRef.current;
-    const hlsSrc = classifiedPreview.src;
 
     if (Hls.isSupported()) {
       const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
-      hls.loadSource(hlsSrc);
+      hls.loadSource(hlsPreviewSrc);
       hls.attachMedia(videoEl);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         void videoEl.play().catch(() => {});
@@ -214,10 +216,10 @@ export function LiveStudioPanel({
         hls.destroy();
       };
     } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-      videoEl.src = hlsSrc;
+      videoEl.src = hlsPreviewSrc;
     }
     return undefined;
-  }, [mode, classifiedPreview]);
+  }, [hlsPreviewSrc]);
 
   const persistLiveState = useCallback(
     async (nextIsLive: boolean, overrideMode?: LiveBroadcastMode, overrideUrl?: string) => {
@@ -249,19 +251,32 @@ export function LiveStudioPanel({
       setErrorMsg(null);
       setStatusMsg(null);
       try {
-        await setDoc(doc(db, 'live_streams', 'main'), {
-          titleBn: (titleBn.trim() || 'সময় রিপোর্ট সরাসরি সম্প্রচার').slice(0, 200),
-          titleEn: (titleEn.trim() || 'SOMOY REPORT Live Broadcast').slice(0, 200),
-          tickerText: tickerText.trim().slice(0, 400),
-          presenterName: presenterName.trim().slice(0, 120),
-          mode: effectiveMode,
-          streamUrl: effectiveUrl,
-          posterUrl: normalizeStreamUrl(posterUrl).slice(0, 1000),
-          isLive: nextIsLive,
-          startedAt: serverTimestamp(),
-          updatedBy: user.uid,
-          updatedAt: serverTimestamp(),
-        });
+        const writeLiveDoc = () =>
+          setDoc(doc(db, 'live_streams', 'main'), {
+            titleBn: (titleBn.trim() || 'সময় রিপোর্ট সরাসরি সম্প্রচার').slice(0, 200),
+            titleEn: (titleEn.trim() || 'SOMOY REPORT Live Broadcast').slice(0, 200),
+            tickerText: tickerText.trim().slice(0, 400),
+            presenterName: presenterName.trim().slice(0, 120),
+            mode: effectiveMode,
+            streamUrl: effectiveUrl,
+            posterUrl: normalizeStreamUrl(posterUrl).slice(0, 1000),
+            isLive: nextIsLive,
+            startedAt: serverTimestamp(),
+            updatedBy: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+
+        try {
+          await writeLiveDoc();
+        } catch (firstErr) {
+          const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+          if (msg.includes('permission') && auth.currentUser) {
+            await auth.currentUser.getIdToken(true).catch(() => {});
+            await writeLiveDoc();
+          } else {
+            throw firstErr;
+          }
+        }
         setIsLive(nextIsLive);
         setStatusMsg(
           nextIsLive

@@ -208,7 +208,7 @@ export function MediaLibraryPanel({ mediaItems, onRefresh }: MediaLibraryPanelPr
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(item.url);
+                        navigator.clipboard?.writeText(item.url).catch(() => {});
                         setCopiedId(item.id);
                         setTimeout(() => setCopiedId(null), 1800);
                       }}
