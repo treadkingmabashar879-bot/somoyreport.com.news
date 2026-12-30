@@ -75,7 +75,7 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isBootstrappedSuperAdmin() {
@@ -116,20 +116,20 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isBootstrappedSuperAdmin() || (
-        isVerifiedUser() && hasUserDoc() && getUserData().status == 'active' && getUserData().role == 'super_admin'
+        isSignedIn() && hasUserDoc() && getUserData().status == 'active' && getUserData().role == 'super_admin'
       );
     }
 
     function isAdmin() {
       return isBootstrappedSuperAdmin() || (
-        isVerifiedUser() && hasUserDoc() && getUserData().status == 'active' &&
+        isSignedIn() && hasUserDoc() && getUserData().status == 'active' &&
         getUserData().role in ['super_admin', 'editor', 'news_manager']
       );
     }
 
     function isEditorialStaff() {
       return isBootstrappedSuperAdmin() || (
-        isVerifiedUser() && hasUserDoc() && getUserData().status == 'active' &&
+        isSignedIn() && hasUserDoc() && getUserData().status == 'active' &&
         getUserData().role in ['super_admin', 'editor', 'news_manager', 'author', 'reporter']
       );
     }
@@ -474,21 +474,25 @@ service cloud.firestore {
         )
       );
       allow update: if isValidId(userId) && isValidUser(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
+        (!('uid' in existing()) || incoming().uid == existing().uid) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time && (
           isSuperAdmin() || (
             isOwner(userId) &&
+            incoming().uid == request.auth.uid &&
             incoming().status == existing().status &&
-            incoming().email == existing().email && (
+            (
+              incoming().email == existing().email ||
+              (hasTokenEmail() && incoming().email.lower() == tokenEmail().lower())
+            ) && (
               (
                 incoming().role == existing().role &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt'])
               ) || (
                 existing().status == 'active' &&
                 existing().role == 'reader' &&
                 hasMatchingAdminInvite(incoming().role) &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'photoURL', 'updatedAt'])
+                incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'photoURL', 'email', 'updatedAt'])
               )
             )
           )
@@ -498,7 +502,7 @@ service cloud.firestore {
 
     match /admin_invites/{inviteId} {
       allow get: if isValidId(inviteId) && (isSuperAdmin() || (isVerifiedUser() && hasTokenEmail() && existing().email.lower() == tokenEmail().lower()));
-      allow list: if isSuperAdmin() || (isVerifiedUser() && hasTokenEmail() && (existing().email == tokenEmail() || existing().email == tokenEmail().lower()));
+      allow list: if isSuperAdmin() || (isVerifiedUser() && hasTokenEmail() && (existing().email == tokenEmail() || existing().email.lower() == tokenEmail().lower()));
       allow create: if isValidId(inviteId) && isSuperAdmin() && isValidAdminInvite(incoming()) &&
         incoming().invitedBy == request.auth.uid && incoming().createdAt == request.time;
       allow update: if isValidId(inviteId) && isSuperAdmin() && isValidAdminInvite(incoming());
@@ -514,8 +518,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (isAdmin() || incoming().status in ['draft', 'pending_review']);
       allow update: if isValidId(articleId) && isValidArticle(incoming()) &&
-        incoming().createdBy == existing().createdBy &&
-        incoming().createdAt == existing().createdAt && (
+        (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
           (isAdmin() && incoming().updatedAt == request.time) ||
           (isEditorialStaff() && existing().createdBy == request.auth.uid &&
             existing().status in ['draft', 'pending_review'] &&
@@ -547,7 +551,7 @@ service cloud.firestore {
       allow create: if isValidId(categoryId) && isAdmin() && isValidCategory(incoming()) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(categoryId) && isAdmin() && isValidCategory(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && incoming().updatedAt == request.time;
       allow delete: if isValidId(categoryId) && isAdmin();
     }
 
@@ -557,7 +561,7 @@ service cloud.firestore {
       allow create: if isValidId(tagId) && isEditorialStaff() && isValidTag(incoming()) &&
         incoming().createdAt == request.time;
       allow update: if isValidId(tagId) && isAdmin() && isValidTag(incoming()) &&
-        incoming().createdAt == existing().createdAt;
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
       allow delete: if isValidId(tagId) && isAdmin();
     }
 
@@ -567,7 +571,7 @@ service cloud.firestore {
       allow create: if isValidId(authorId) && isAdmin() && isValidAuthor(incoming()) &&
         incoming().createdAt == request.time;
       allow update: if isValidId(authorId) && isAdmin() && isValidAuthor(incoming()) &&
-        incoming().createdAt == existing().createdAt;
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
       allow delete: if isValidId(authorId) && isAdmin();
     }
 
@@ -577,7 +581,8 @@ service cloud.firestore {
       allow create: if isValidId(mediaId) && isEditorialStaff() && isValidMedia(incoming()) &&
         incoming().uploadedBy == request.auth.uid && incoming().createdAt == request.time;
       allow update: if isValidId(mediaId) && isEditorialStaff() && isValidMedia(incoming()) &&
-        incoming().uploadedBy == existing().uploadedBy && incoming().createdAt == existing().createdAt &&
+        incoming().uploadedBy == existing().uploadedBy &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         (isAdmin() || existing().uploadedBy == request.auth.uid);
       allow delete: if isValidId(mediaId) && (isAdmin() || (isEditorialStaff() && existing().uploadedBy == request.auth.uid));
     }
@@ -629,7 +634,7 @@ service cloud.firestore {
       allow create: if isValidId(adId) && isAdmin() && isValidAd(incoming()) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(adId) && isAdmin() && isValidAd(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && incoming().updatedAt == request.time;
       allow delete: if isValidId(adId) && isAdmin();
     }
 
@@ -692,7 +697,8 @@ service cloud.firestore {
       allow create: if isValidId(notificationId) && isAdmin() && isValidNotification(incoming()) &&
         incoming().createdBy == request.auth.uid && incoming().createdAt == request.time;
       allow update: if isValidId(notificationId) && isAdmin() && isValidNotification(incoming()) &&
-        incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt;
+        (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
       allow delete: if isValidId(notificationId) && isAdmin();
     }
 

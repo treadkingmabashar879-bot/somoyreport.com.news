@@ -318,10 +318,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             if (
               existingData.role !== 'super_admin' ||
               existingData.status !== 'active' ||
+              !existingData.uid ||
               (cleanEmail && (existingData.email || '').trim().toLowerCase() !== cleanEmail)
             ) {
               await updateDoc(userRef, {
-                email: cleanEmail || existingData.email,
+                uid: existingData.uid || firebaseUser.uid,
+                email: cleanEmail || existingData.email || persistedEmail,
                 displayName: (firebaseUser.displayName || existingData.displayName || safeDisplayName).slice(
                   0,
                   120
@@ -334,7 +336,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             }
             setPortalUser({
               ...existingData,
-              email: cleanEmail || existingData.email,
+              uid: existingData.uid || firebaseUser.uid,
+              email: cleanEmail || existingData.email || persistedEmail,
               role: 'super_admin',
               status: 'active',
             });
@@ -347,6 +350,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             if (existingData.role === 'reader') {
               try {
                 await updateDoc(userRef, {
+                  uid: existingData.uid || firebaseUser.uid,
+                  email:
+                    existingData.email && !existingData.email.endsWith('@users.somoyreport.com')
+                      ? existingData.email
+                      : persistedEmail,
                   role: invitedRole,
                   displayName: (firebaseUser.displayName || existingData.displayName || safeDisplayName).slice(
                     0,
@@ -356,16 +364,34 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
                   updatedAt: serverTimestamp(),
                 });
                 effectiveRole = invitedRole;
+                await firebaseUser.getIdToken(true).catch(() => {});
               } catch (upgradeErr) {
                 console.warn('Could not upgrade invited role in users doc:', upgradeErr);
               }
             }
             setPortalUser({
               ...existingData,
+              uid: existingData.uid || firebaseUser.uid,
               role: effectiveRole,
             });
           } else {
-            setPortalUser(existingData);
+            if (
+              cleanEmail &&
+              (!existingData.email || existingData.email.endsWith('@users.somoyreport.com'))
+            ) {
+              await updateDoc(userRef, {
+                email: cleanEmail,
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+            }
+            setPortalUser({
+              ...existingData,
+              uid: existingData.uid || firebaseUser.uid,
+              email:
+                existingData.email && !existingData.email.endsWith('@users.somoyreport.com')
+                  ? existingData.email
+                  : cleanEmail || existingData.email || persistedEmail,
+            });
           }
 
           const effectiveStaffRole = isBootstrapAdmin
@@ -557,6 +583,51 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       }
     };
   }, [syncUserProfile, formatAuthError]);
+
+  // Real-time role & status listener on users/{uid} so role promotions take effect immediately on mobile
+  useEffect(() => {
+    if (!user?.uid) return;
+    const uid = user.uid;
+    const rawEmail = resolveFirebaseUserEmail(user).trim().toLowerCase();
+    const isBootstrap =
+      isBootstrappedSuperAdminUid(uid) ||
+      (isBootstrappedSuperAdminEmail(rawEmail) && hasVerifiedGoogleAccount(user));
+    let lastKnownRole: UserRole | undefined;
+
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', uid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as PortalUser;
+        const nextRole: UserRole = isBootstrap ? 'super_admin' : data.role;
+        const nextStatus = isBootstrap ? 'active' : data.status;
+
+        if (lastKnownRole && lastKnownRole !== nextRole) {
+          void user.getIdToken(true).catch(() => {});
+        }
+        lastKnownRole = nextRole;
+
+        setPortalUser((prev) => ({
+          ...(prev || {}),
+          ...data,
+          uid: data.uid || uid,
+          email:
+            data.email && !data.email.endsWith('@users.somoyreport.com')
+              ? data.email
+              : rawEmail || data.email || prev?.email || '',
+          role: nextRole,
+          status: nextStatus,
+        }));
+      },
+      () => {
+        // ignore transient listener errors
+      }
+    );
+
+    return () => {
+      unsubProfile();
+    };
+  }, [user, resolveFirebaseUserEmail, hasVerifiedGoogleAccount]);
 
   const refreshPortalData = useCallback(async () => {
     setDataLoading(true);

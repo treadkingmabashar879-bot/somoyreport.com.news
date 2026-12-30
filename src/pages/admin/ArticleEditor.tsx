@@ -22,7 +22,7 @@ import {
   isQuotaOrStorageError,
   queuePendingArticleWrite,
 } from '../../lib/evergreenArchive';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   extractVideoPosterFile,
   isSupportedImageFile,
@@ -69,7 +69,7 @@ export function ArticleEditor({
   onSaved,
   onCancel,
 }: ArticleEditorProps) {
-  const { user, portalUser, isAdmin } = usePortal();
+  const { user, portalUser, isAdmin, refreshAuthProfile } = usePortal();
 
   const [headlineBn, setHeadlineBn] = useState(existingArticle?.headlineBn || '');
   const [headlineEn, setHeadlineEn] = useState(existingArticle?.headlineEn || '');
@@ -332,8 +332,9 @@ export function ArticleEditor({
       return null;
     };
 
+    const actorUid = auth.currentUser?.uid || user.uid;
     let resolvedCreatedAt = toFirestoreTimestamp(existingArticle?.createdAt);
-    let resolvedCreatedBy = existingArticle?.createdBy || user.uid;
+    let resolvedCreatedBy = existingArticle?.createdBy || actorUid;
     if (existingArticle?.id && (!resolvedCreatedAt || !existingArticle.createdBy)) {
       try {
         const liveSnap = await getDoc(doc(db, 'articles', existingArticle.id));
@@ -463,6 +464,7 @@ export function ArticleEditor({
         const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : String(firstErr).toLowerCase();
         if (msg.includes('permission') || msg.includes('insufficient')) {
           await user.getIdToken(true).catch(() => {});
+          await refreshAuthProfile().catch(() => {});
           await setDoc(doc(db, 'articles', articleId), payload);
         } else {
           throw firstErr;
@@ -495,7 +497,7 @@ export function ArticleEditor({
 
     try {
       await setDoc(doc(db, 'activity_logs', `log_${Date.now()}`), {
-        actorUid: user.uid,
+        actorUid,
         actorEmail:
           user.email ||
           user.providerData?.find((p) => Boolean(p?.email))?.email ||
@@ -621,6 +623,14 @@ export function ArticleEditor({
           )}
         </div>
       </div>
+
+      {!isAdmin && (
+        <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950">
+          আপনার বর্তমান রোল (<strong>{portalUser?.role || 'reporter'}</strong>) দিয়ে আপনি শুধু <strong>Save Draft</strong> ও{' '}
+          <strong>Submit Review</strong> করতে পারবেন। সরাসরি <strong>Publish Now</strong> বাটন পেতে Super Admin-কে Admin Users থেকে আপনার রোল{' '}
+          <strong>Editor</strong> বা <strong>News Manager</strong> করে দিতে বলুন।
+        </div>
+      )}
 
       {confirmDeleteOpen && existingArticle && isAdmin && (
         <div className="p-4 bg-amber-50 border border-amber-300 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">

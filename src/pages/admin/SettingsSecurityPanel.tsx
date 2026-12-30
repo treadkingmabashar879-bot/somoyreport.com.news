@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -85,18 +86,48 @@ export function SettingsSecurityPanel({
   const [adminInvites, setAdminInvites] = useState<AdminInvite[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<Exclude<UserRole, 'reader'>>('editor');
+  const [grantUid, setGrantUid] = useState('');
+  const [grantUidRole, setGrantUidRole] = useState<Exclude<UserRole, 'reader'>>('editor');
   const [inviteSaving, setInviteSaving] = useState(false);
   const [inviteMsg, setInviteMsg] = useState<string | null>(null);
 
   const loadAdminInvites = useCallback(async () => {
     if (!isSuperAdmin) return;
     try {
-      const snap = await getDocs(query(collection(db, 'admin_invites'), limit(100)));
-      setAdminInvites(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdminInvite, 'id'>) })));
+      const snap = await getDocs(query(collection(db, 'admin_invites'), limit(200)));
+      const invites = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdminInvite, 'id'>) }));
+      setAdminInvites(invites);
+
+      const inviteMap = new Map<string, AdminInvite>();
+      invites.forEach((inv) => {
+        const clean = (inv.email || '').trim().toLowerCase();
+        if (clean) inviteMap.set(clean, inv);
+      });
+
+      const pendingPromotions = usersList.filter((u) => {
+        const clean = (u.email || '').trim().toLowerCase();
+        const inv = clean ? inviteMap.get(clean) : undefined;
+        return Boolean(inv && u.role === 'reader' && u.status !== 'suspended');
+      });
+
+      if (pendingPromotions.length > 0) {
+        await Promise.allSettled(
+          pendingPromotions.map((u) => {
+            const inv = inviteMap.get((u.email || '').trim().toLowerCase())!;
+            return updateDoc(doc(db, 'users', u.uid), {
+              uid: u.uid,
+              role: inv.role,
+              status: 'active',
+              updatedAt: serverTimestamp(),
+            });
+          })
+        );
+        await onRefresh();
+      }
     } catch {
       // ignore if unauthorized
     }
-  }, [isSuperAdmin]);
+  }, [isSuperAdmin, usersList, onRefresh]);
 
   useEffect(() => {
     setForm(settings);
@@ -245,6 +276,7 @@ export function SettingsSecurityPanel({
       }
       setInviteSaving(true);
       setInviteMsg(null);
+      setErrorMsg(null);
       try {
         const inviteDocId = getAdminInviteDocId(clean);
         await setDoc(doc(db, 'admin_invites', inviteDocId), {
@@ -254,28 +286,38 @@ export function SettingsSecurityPanel({
           createdAt: serverTimestamp(),
         });
 
-        const matchingUser = usersList.find((u) => (u.email || '').trim().toLowerCase() === clean);
-        if (matchingUser) {
-          await updateDoc(doc(db, 'users', matchingUser.uid), {
-            role: inviteRole,
-            status: 'active',
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          const emailMatchSnap = await getDocs(
-            query(collection(db, 'users'), where('email', '==', clean), limit(5))
-          ).catch(() => null);
-          if (emailMatchSnap && !emailMatchSnap.empty) {
-            await Promise.all(
-              emailMatchSnap.docs.map((d) =>
+        const matchingUsers = usersList.filter((u) => (u.email || '').trim().toLowerCase() === clean);
+        const updatedUids = new Set<string>();
+        if (matchingUsers.length > 0) {
+          await Promise.all(
+            matchingUsers.map((m) => {
+              updatedUids.add(m.uid);
+              return updateDoc(doc(db, 'users', m.uid), {
+                uid: m.uid,
+                role: inviteRole,
+                status: 'active',
+                updatedAt: serverTimestamp(),
+              });
+            })
+          );
+        }
+
+        const emailMatchSnap = await getDocs(
+          query(collection(db, 'users'), where('email', '==', clean), limit(10))
+        ).catch(() => null);
+        if (emailMatchSnap && !emailMatchSnap.empty) {
+          await Promise.all(
+            emailMatchSnap.docs
+              .filter((d) => !updatedUids.has(d.id))
+              .map((d) =>
                 updateDoc(d.ref, {
+                  uid: d.id,
                   role: inviteRole,
                   status: 'active',
                   updatedAt: serverTimestamp(),
                 })
               )
-            );
-          }
+          );
         }
 
         setInviteEmail('');
@@ -288,13 +330,57 @@ export function SettingsSecurityPanel({
       }
     };
 
+    const handleGrantByUid = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!isSuperAdmin || !user) return;
+      const cleanUid = grantUid.trim();
+      if (!/^[a-zA-Z0-9_-]{4,128}$/.test(cleanUid)) {
+        setErrorMsg('সঠিক User ID (UID) দিন।');
+        return;
+      }
+      setInviteSaving(true);
+      setErrorMsg(null);
+      setInviteMsg(null);
+      try {
+        const targetRef = doc(db, 'users', cleanUid);
+        const snap = await getDoc(targetRef);
+        if (snap.exists()) {
+          await updateDoc(targetRef, {
+            uid: cleanUid,
+            role: grantUidRole,
+            status: 'active',
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(targetRef, {
+            uid: cleanUid,
+            email: `${cleanUid}@users.somoyreport.com`,
+            displayName: 'Editorial Admin',
+            photoURL: '',
+            role: grantUidRole,
+            status: 'active',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        setGrantUid('');
+        setInviteMsg(`UID (${cleanUid})-কে "${grantUidRole}" অ্যাক্সেস দেওয়া হয়েছে।`);
+        await onRefresh();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'UID অ্যাক্সেস যুক্ত করতে ব্যর্থ হয়েছে।');
+      } finally {
+        setInviteSaving(false);
+      }
+    };
+
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-base font-bold text-[#0B1B36]">Admin & Editorial Users ({usersList.length})</h2>
             <p className="text-xs text-slate-500">
-              No public admin registration. Only Super Admins can assign editorial roles to verified Google accounts.
+              সরাসরি নিউজ পাবলিশ ও লাইভ ব্রডকাস্ট চালানোর জন্য <strong>Editor</strong>, <strong>News Manager</strong> অথবা{' '}
+              <strong>Super Admin</strong> রোল দিন। (Author/Reporter শুধু ড্রাফট করতে পারে)।
             </p>
           </div>
         </div>
@@ -339,39 +425,74 @@ export function SettingsSecurityPanel({
           )}
 
         {isSuperAdmin && (
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-3">
-            <div className="text-xs font-bold text-[#0B1B36]">
-              নতুন এডমিন / এডিটর জিমেইল অনুমোদন দিন (Pre-Authorize Gmail Access)
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-4">
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-[#0B1B36]">
+                নতুন এডমিন / এডিটর জিমেইল অনুমোদন দিন (Pre-Authorize Gmail Access)
+              </div>
+              <form onSubmit={handleAddAdminInvite} className="flex flex-col sm:flex-row gap-2 text-xs">
+                <input
+                  type="email"
+                  required
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder="example@gmail.com"
+                  className="flex-1 px-3 py-2 border border-slate-300 rounded bg-white"
+                />
+                <select
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value as Exclude<UserRole, 'reader'>)}
+                  className="px-3 py-2 border border-slate-300 rounded bg-white"
+                >
+                  <option value="editor">Editor (নিউজ পাবলিশ ও লাইভ)</option>
+                  <option value="news_manager">News Manager (নিউজ পাবলিশ ও লাইভ)</option>
+                  <option value="super_admin">Super Admin (পূর্ণ নিয়ন্ত্রণ)</option>
+                  <option value="author">Author (শুধু ড্রাফট — পাবলিশ/লাইভ নয়)</option>
+                  <option value="reporter">Reporter (শুধু ড্রাফট — পাবলিশ/লাইভ নয়)</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={inviteSaving}
+                  className="px-4 py-2 bg-[#0B1B36] hover:bg-slate-800 text-white font-semibold rounded inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{inviteSaving ? 'Saving...' : 'Grant Access'}</span>
+                </button>
+              </form>
             </div>
-            <form onSubmit={handleAddAdminInvite} className="flex flex-col sm:flex-row gap-2 text-xs">
-              <input
-                type="email"
-                required
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                placeholder="example@gmail.com"
-                className="flex-1 px-3 py-2 border border-slate-300 rounded bg-white"
-              />
-              <select
-                value={inviteRole}
-                onChange={(e) => setInviteRole(e.target.value as Exclude<UserRole, 'reader'>)}
-                className="px-3 py-2 border border-slate-300 rounded bg-white"
-              >
-                <option value="super_admin">Super Admin</option>
-                <option value="editor">Editor</option>
-                <option value="news_manager">News Manager</option>
-                <option value="author">Author</option>
-                <option value="reporter">Reporter</option>
-              </select>
-              <button
-                type="submit"
-                disabled={inviteSaving}
-                className="px-4 py-2 bg-[#0B1B36] hover:bg-slate-800 text-white font-semibold rounded inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{inviteSaving ? 'Saving...' : 'Grant Access'}</span>
-              </button>
-            </form>
+
+            <div className="pt-3 border-t border-slate-200 space-y-2">
+              <div className="text-[11px] font-bold text-[#0B1B36]">
+                অথবা সরাসরি User ID (UID) দিয়ে এডমিন চালু করুন (Mobile Fallback):
+              </div>
+              <form onSubmit={handleGrantByUid} className="flex flex-col sm:flex-row gap-2 text-xs">
+                <input
+                  type="text"
+                  required
+                  value={grantUid}
+                  onChange={(e) => setGrantUid(e.target.value)}
+                  placeholder="User UID (যেমন: UVTS9B7el...)"
+                  className="flex-1 px-3 py-2 border border-slate-300 rounded bg-white font-mono"
+                />
+                <select
+                  value={grantUidRole}
+                  onChange={(e) => setGrantUidRole(e.target.value as Exclude<UserRole, 'reader'>)}
+                  className="px-3 py-2 border border-slate-300 rounded bg-white"
+                >
+                  <option value="editor">Editor (নিউজ পাবলিশ ও লাইভ)</option>
+                  <option value="news_manager">News Manager (নিউজ পাবলিশ ও লাইভ)</option>
+                  <option value="super_admin">Super Admin (পূর্ণ নিয়ন্ত্রণ)</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={inviteSaving}
+                  className="px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white font-semibold rounded inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <span>Activate UID</span>
+                </button>
+              </form>
+            </div>
+
             {inviteMsg && <div className="text-xs font-medium text-emerald-700">{inviteMsg}</div>}
             {adminInvites.length > 0 && (
               <div className="pt-2 border-t border-slate-200 space-y-1.5">
@@ -423,7 +544,7 @@ export function SettingsSecurityPanel({
             <thead>
               <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
                 <th className="py-2 pr-4">User</th>
-                <th className="py-2 px-3">Email</th>
+                <th className="py-2 px-3">Email &amp; UID</th>
                 <th className="py-2 px-3">Role</th>
                 <th className="py-2 pl-3">Status</th>
               </tr>
@@ -432,32 +553,44 @@ export function SettingsSecurityPanel({
               {usersList.map((u) => (
                 <tr key={u.uid}>
                   <td className="py-2.5 pr-4 font-semibold text-[#0B1B36]">{u.displayName}</td>
-                  <td className="py-2.5 px-3 text-slate-600">{u.email}</td>
+                  <td className="py-2.5 px-3 text-slate-600">
+                    <div>{u.email}</div>
+                    <div className="text-[10px] font-mono text-slate-400">{u.uid}</div>
+                  </td>
                   <td className="py-2.5 px-3">
                     {isSuperAdmin ? (
-                      <select
-                        value={u.role}
-                        onChange={async (e) => {
-                          setErrorMsg(null);
-                          try {
-                            await updateDoc(doc(db, 'users', u.uid), {
-                              role: e.target.value as UserRole,
-                              updatedAt: serverTimestamp(),
-                            });
-                            await onRefresh();
-                          } catch (err) {
-                            setErrorMsg(err instanceof Error ? err.message : 'রোল আপডেট করতে ব্যর্থ হয়েছে।');
-                          }
-                        }}
-                        className="px-2 py-1 border border-slate-200 rounded bg-white text-xs"
-                      >
-                        <option value="super_admin">Super Admin</option>
-                        <option value="editor">Editor</option>
-                        <option value="news_manager">News Manager</option>
-                        <option value="author">Author</option>
-                        <option value="reporter">Reporter</option>
-                        <option value="reader">Reader</option>
-                      </select>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value={u.role}
+                          onChange={async (e) => {
+                            setErrorMsg(null);
+                            try {
+                              await updateDoc(doc(db, 'users', u.uid), {
+                                uid: u.uid,
+                                role: e.target.value as UserRole,
+                                status: u.status || 'active',
+                                updatedAt: serverTimestamp(),
+                              });
+                              await onRefresh();
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : 'রোল আপডেট করতে ব্যর্থ হয়েছে।');
+                            }
+                          }}
+                          className="px-2 py-1 border border-slate-200 rounded bg-white text-xs"
+                        >
+                          <option value="super_admin">Super Admin (Full)</option>
+                          <option value="editor">Editor (Publish + Live)</option>
+                          <option value="news_manager">News Manager (Publish + Live)</option>
+                          <option value="author">Author (Draft Only)</option>
+                          <option value="reporter">Reporter (Draft Only)</option>
+                          <option value="reader">Reader (No Admin)</option>
+                        </select>
+                        {(u.role === 'author' || u.role === 'reporter') && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded">
+                            Draft Only
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       <span className="capitalize">{u.role}</span>
                     )}
@@ -470,6 +603,7 @@ export function SettingsSecurityPanel({
                           setErrorMsg(null);
                           try {
                             await updateDoc(doc(db, 'users', u.uid), {
+                              uid: u.uid,
                               status: u.status === 'active' ? 'suspended' : 'active',
                               updatedAt: serverTimestamp(),
                             });

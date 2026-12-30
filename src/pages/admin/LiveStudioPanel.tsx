@@ -62,7 +62,7 @@ export function LiveStudioPanel({
   onRefresh,
   onNavigatePublic,
 }: LiveStudioPanelProps) {
-  const { user, isAdmin, liveStream } = usePortal();
+  const { user, portalUser, isAdmin, liveStream, refreshAuthProfile } = usePortal();
 
   const [mode, setMode] = useState<LiveBroadcastMode>('stream_url');
   const [titleBn, setTitleBn] = useState('সময় রিপোর্ট সরাসরি সম্প্রচার');
@@ -251,6 +251,7 @@ export function LiveStudioPanel({
       setErrorMsg(null);
       setStatusMsg(null);
       try {
+        const actorUid = auth.currentUser?.uid || user.uid;
         const writeLiveDoc = () =>
           setDoc(doc(db, 'live_streams', 'main'), {
             titleBn: (titleBn.trim() || 'সময় রিপোর্ট সরাসরি সম্প্রচার').slice(0, 200),
@@ -262,7 +263,7 @@ export function LiveStudioPanel({
             posterUrl: normalizeStreamUrl(posterUrl).slice(0, 1000),
             isLive: nextIsLive,
             startedAt: serverTimestamp(),
-            updatedBy: user.uid,
+            updatedBy: actorUid,
             updatedAt: serverTimestamp(),
           });
 
@@ -270,8 +271,9 @@ export function LiveStudioPanel({
           await writeLiveDoc();
         } catch (firstErr) {
           const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
-          if (msg.includes('permission') && auth.currentUser) {
+          if ((msg.includes('permission') || msg.includes('insufficient')) && auth.currentUser) {
             await auth.currentUser.getIdToken(true).catch(() => {});
+            await refreshAuthProfile().catch(() => {});
             await writeLiveDoc();
           } else {
             throw firstErr;
@@ -296,7 +298,7 @@ export function LiveStudioPanel({
         setSaving(false);
       }
     },
-    [user, isAdmin, mode, streamUrl, titleBn, titleEn, tickerText, presenterName, posterUrl, liveStream?.isLive]
+    [user, isAdmin, mode, streamUrl, titleBn, titleEn, tickerText, presenterName, posterUrl, liveStream?.isLive, refreshAuthProfile]
   );
 
   const startCapturePreview = async (
@@ -594,8 +596,24 @@ export function LiveStudioPanel({
 
   if (!isAdmin) {
     return (
-      <div className="bg-white border border-slate-200 rounded-lg p-6 text-xs text-slate-600">
-        সরাসরি লাইভ প্রচার পরিচালনা করার অনুমতি শুধু অ্যাডমিন ও সম্পাদকদের রয়েছে।
+      <div className="bg-white border border-amber-200 rounded-lg p-6 text-xs text-slate-700 space-y-2">
+        <div className="font-bold text-[#0B1B36]">
+          সরাসরি লাইভ প্রচার পরিচালনা করার অনুমতি শুধু Editor, News Manager ও Super Admin-এর রয়েছে।
+        </div>
+        <p>
+          আপনার বর্তমান রোল: <strong>{portalUser?.role || 'unknown'}</strong> · UID:{' '}
+          <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">{user?.uid}</code>
+        </p>
+        <p className="text-slate-500">
+          Super Admin-কে Admin Users প্যানেল থেকে আপনার রোল <strong>Editor</strong> বা <strong>Super Admin</strong> করে দিতে বলুন, তারপর নিচের বাটনে চাপুন।
+        </p>
+        <button
+          type="button"
+          onClick={() => void refreshAuthProfile()}
+          className="px-3.5 py-1.5 bg-[#0B1B36] text-white font-semibold rounded"
+        >
+          পারমিশন রিফ্রেশ করুন
+        </button>
       </div>
     );
   }

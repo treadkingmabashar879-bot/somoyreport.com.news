@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   collection,
+  doc,
   getDocs,
   limit,
   orderBy,
   query,
+  serverTimestamp,
   startAfter,
+  updateDoc,
   where,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
@@ -60,6 +63,7 @@ import { cacheArticlesToArchive, flushPendingArticleWrites } from '../../lib/eve
 import { db } from '../../lib/firebase';
 import type {
   ActivityLog,
+  AdminInvite,
   Advertisement,
   Article,
   Author,
@@ -157,6 +161,7 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
     authError,
     isStaff,
     isAdmin,
+    isSuperAdmin,
     settings,
     liveStream,
     signInWithGoogle,
@@ -166,6 +171,7 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
   } = usePortal();
 
   const [refreshingRole, setRefreshingRole] = useState(false);
+  const [copiedUid, setCopiedUid] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [editingArticle, setEditingArticle] = useState<Article | null>(null);
@@ -249,21 +255,61 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
       }
 
       if (isAdmin) {
-        const [adSnap, subSnap, usrSnap, logSnap] = await Promise.all([
+        const [adSnap, subSnap, usrSnap, logSnap, inviteSnap] = await Promise.all([
           getDocs(query(collection(db, 'advertisements'), limit(40))).catch(() => null),
           getDocs(query(collection(db, 'subscribers'), limit(200))).catch(() => null),
-          getDocs(query(collection(db, 'users'), limit(100))).catch(() => null),
+          getDocs(query(collection(db, 'users'), limit(250))).catch(() => null),
           getDocs(query(collection(db, 'activity_logs'), orderBy('createdAt', 'desc'), limit(50))).catch(() => null),
+          isSuperAdmin
+            ? getDocs(query(collection(db, 'admin_invites'), limit(200))).catch(() => null)
+            : Promise.resolve(null),
         ]);
         if (adSnap) setAds(adSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Advertisement, 'id'>) })));
         if (subSnap) setSubscribers(subSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subscriber, 'id'>) })));
-        if (usrSnap) setUsersList(usrSnap.docs.map((d) => d.data() as PortalUser));
+        if (usrSnap) {
+          const loadedUsers = usrSnap.docs.map((d) => {
+            const raw = d.data() as PortalUser;
+            return { ...raw, uid: raw.uid || d.id };
+          });
+
+          if (isSuperAdmin && inviteSnap && !inviteSnap.empty) {
+            const inviteByEmail = new Map<string, AdminInvite>();
+            inviteSnap.docs.forEach((d) => {
+              const inv = { id: d.id, ...(d.data() as Omit<AdminInvite, 'id'>) };
+              const clean = (inv.email || '').trim().toLowerCase();
+              if (clean) inviteByEmail.set(clean, inv);
+            });
+
+            const promotions: Promise<void>[] = [];
+            for (const u of loadedUsers) {
+              const cleanEmail = (u.email || '').trim().toLowerCase();
+              const matchedInvite = cleanEmail ? inviteByEmail.get(cleanEmail) : undefined;
+              if (matchedInvite && u.role === 'reader' && u.status !== 'suspended') {
+                u.role = matchedInvite.role;
+                u.status = 'active';
+                promotions.push(
+                  updateDoc(doc(db, 'users', u.uid), {
+                    uid: u.uid,
+                    role: matchedInvite.role,
+                    status: 'active',
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => {})
+                );
+              }
+            }
+            if (promotions.length > 0) {
+              await Promise.allSettled(promotions);
+            }
+          }
+
+          setUsersList(loadedUsers);
+        }
         if (logSnap) setActivityLogs(logSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityLog, 'id'>) })));
       }
     } finally {
       setLoadingData(false);
     }
-  }, [authReady, user, isStaff, isAdmin]);
+  }, [authReady, user, isStaff, isAdmin, isSuperAdmin]);
 
   const handleLoadOlderAdminArticles = useCallback(async () => {
     if (!lastArticleCursorRef.current || loadingOlderArticles) return;
@@ -645,6 +691,7 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
     const activeEmail =
       user.email ||
       user.providerData?.find((p) => Boolean(p?.email))?.email ||
+      portalUser?.email ||
       'Unknown';
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
@@ -653,8 +700,26 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
           <h1 className="font-editorial text-xl font-bold text-[#0B1B36]">Access Restricted</h1>
           <p className="text-xs text-slate-600 leading-relaxed">
             আপনি <strong>{activeEmail}</strong> হিসেবে লগইন আছেন (Role: <strong>{portalUser?.role || 'reader'}</strong>)।
-            এডমিন অ্যাক্সেস পেতে নিচের বাটনে ক্লিক করে রোল রিফ্রেশ করুন অথবা Super Admin অনুমোদন নিশ্চিত করুন।
+            এডমিন অ্যাক্সেস পেতে Super Admin-কে Admin Users থেকে আপনার জিমেইল অথবা নিচের User ID-তে{' '}
+            <strong>Editor</strong> বা <strong>Super Admin</strong> অ্যাক্সেস দিতে বলুন, তারপর রিফ্রেশ করুন।
           </p>
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded text-[11px] flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-slate-400 font-semibold uppercase text-[10px]">Your User ID (UID)</div>
+              <div className="font-mono text-[#0B1B36] truncate select-all">{user.uid}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(user.uid).catch(() => {});
+                setCopiedUid(true);
+                setTimeout(() => setCopiedUid(false), 2000);
+              }}
+              className="px-2.5 py-1 bg-white border border-slate-300 rounded font-semibold text-[#0B1B36] shrink-0"
+            >
+              {copiedUid ? 'Copied!' : 'Copy UID'}
+            </button>
+          </div>
           <div className="flex flex-wrap gap-2 pt-2">
             <button
               type="button"
