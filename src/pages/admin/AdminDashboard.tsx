@@ -7,6 +7,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   startAfter,
   updateDoc,
   where,
@@ -60,7 +61,11 @@ import {
 } from '../../lib/aiDesk';
 import { mergeWithStandardCategories } from '../../lib/categories';
 import { cacheArticlesToArchive, flushPendingArticleWrites } from '../../lib/evergreenArchive';
-import { db } from '../../lib/firebase';
+import {
+  BOOTSTRAPPED_SUPER_ADMIN_EMAILS,
+  BOOTSTRAPPED_UID_EMAIL_MAP,
+  db,
+} from '../../lib/firebase';
 import type {
   ActivityLog,
   AdminInvite,
@@ -272,22 +277,71 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
             return { ...raw, uid: raw.uid || d.id };
           });
 
-          if (isSuperAdmin && inviteSnap && !inviteSnap.empty) {
-            const inviteByEmail = new Map<string, AdminInvite>();
-            inviteSnap.docs.forEach((d) => {
-              const inv = { id: d.id, ...(d.data() as Omit<AdminInvite, 'id'>) };
-              const clean = (inv.email || '').trim().toLowerCase();
-              if (clean) inviteByEmail.set(clean, inv);
+          if (isSuperAdmin) {
+            const existingByUid = new Set(loadedUsers.map((u) => u.uid));
+            const existingByEmail = new Map<string, PortalUser>();
+            loadedUsers.forEach((u) => {
+              const clean = (u.email || '').trim().toLowerCase();
+              if (clean) existingByEmail.set(clean, u);
             });
 
-            const promotions: Promise<void>[] = [];
+            const syncJobs: Promise<void>[] = [];
+
+            for (const [bootUid, bootEmail] of Object.entries(BOOTSTRAPPED_UID_EMAIL_MAP)) {
+              const cleanBootEmail = bootEmail.trim().toLowerCase();
+              if (!existingByUid.has(bootUid)) {
+                const newDocData: PortalUser = {
+                  uid: bootUid,
+                  email: cleanBootEmail,
+                  displayName: cleanBootEmail.split('@')[0] || 'Super Admin',
+                  photoURL: '',
+                  role: 'super_admin',
+                  status: 'active',
+                };
+                loadedUsers.push(newDocData);
+                existingByUid.add(bootUid);
+                existingByEmail.set(cleanBootEmail, newDocData);
+                syncJobs.push(
+                  setDoc(doc(db, 'users', bootUid), {
+                    ...newDocData,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => {})
+                );
+              }
+            }
+
+            const inviteByEmail = new Map<string, AdminInvite>();
+            if (inviteSnap && !inviteSnap.empty) {
+              inviteSnap.docs.forEach((d) => {
+                const inv = { id: d.id, ...(d.data() as Omit<AdminInvite, 'id'>) };
+                const clean = (inv.email || '').trim().toLowerCase();
+                if (clean) inviteByEmail.set(clean, inv);
+              });
+            }
+
             for (const u of loadedUsers) {
               const cleanEmail = (u.email || '').trim().toLowerCase();
+              const isBootEmail = Boolean(cleanEmail && BOOTSTRAPPED_SUPER_ADMIN_EMAILS.includes(cleanEmail));
+              if (isBootEmail && (u.role !== 'super_admin' || u.status !== 'active')) {
+                u.role = 'super_admin';
+                u.status = 'active';
+                syncJobs.push(
+                  updateDoc(doc(db, 'users', u.uid), {
+                    uid: u.uid,
+                    role: 'super_admin',
+                    status: 'active',
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => {})
+                );
+                continue;
+              }
+
               const matchedInvite = cleanEmail ? inviteByEmail.get(cleanEmail) : undefined;
               if (matchedInvite && u.role === 'reader' && u.status !== 'suspended') {
                 u.role = matchedInvite.role;
                 u.status = 'active';
-                promotions.push(
+                syncJobs.push(
                   updateDoc(doc(db, 'users', u.uid), {
                     uid: u.uid,
                     role: matchedInvite.role,
@@ -297,8 +351,9 @@ export function AdminDashboard({ onNavigatePublic }: { onNavigatePublic: (path: 
                 );
               }
             }
-            if (promotions.length > 0) {
-              await Promise.allSettled(promotions);
+
+            if (syncJobs.length > 0) {
+              await Promise.allSettled(syncJobs);
             }
           }
 

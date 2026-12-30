@@ -28,6 +28,7 @@ import {
 import { usePortal } from '../../context/PortalContext';
 import {
   BOOTSTRAPPED_SUPER_ADMIN_EMAILS,
+  BOOTSTRAPPED_UID_EMAIL_MAP,
   db,
   getAdminInviteDocId,
   handleFirestoreError,
@@ -90,6 +91,7 @@ export function SettingsSecurityPanel({
   const [grantUidRole, setGrantUidRole] = useState<Exclude<UserRole, 'reader'>>('editor');
   const [inviteSaving, setInviteSaving] = useState(false);
   const [inviteMsg, setInviteMsg] = useState<string | null>(null);
+  const [copiedUserUid, setCopiedUserUid] = useState<string | null>(null);
 
   const loadAdminInvites = useCallback(async () => {
     if (!isSuperAdmin) return;
@@ -373,11 +375,103 @@ export function SettingsSecurityPanel({
       }
     };
 
+    const registeredByEmail = new Map<string, PortalUser>();
+    const registeredByUid = new Set<string>();
+    const mergedUsers: PortalUser[] = [...usersList];
+
+    mergedUsers.forEach((u) => {
+      registeredByUid.add(u.uid);
+      const clean = (u.email || '').trim().toLowerCase();
+      if (clean) registeredByEmail.set(clean, u);
+    });
+
+    for (const [bootUid, bootEmail] of Object.entries(BOOTSTRAPPED_UID_EMAIL_MAP)) {
+      const cleanBootEmail = bootEmail.trim().toLowerCase();
+      if (!registeredByUid.has(bootUid)) {
+        const synthetic: PortalUser = {
+          uid: bootUid,
+          email: cleanBootEmail,
+          displayName: cleanBootEmail.split('@')[0] || 'Super Admin',
+          photoURL: '',
+          role: 'super_admin',
+          status: 'active',
+        };
+        mergedUsers.push(synthetic);
+        registeredByUid.add(bootUid);
+        registeredByEmail.set(cleanBootEmail, synthetic);
+      }
+    }
+
+    const unmatchedInvites = adminInvites.filter((inv) => {
+      const clean = (inv.email || '').trim().toLowerCase();
+      return clean && !registeredByEmail.has(clean);
+    });
+
+    const handleCopyUid = (uid: string) => {
+      navigator.clipboard?.writeText(uid).catch(() => {});
+      setCopiedUserUid(uid);
+      setTimeout(() => {
+        setCopiedUserUid((prev) => (prev === uid ? null : prev));
+      }, 1800);
+    };
+
+    const handleUserRoleChange = async (u: PortalUser, nextRole: UserRole) => {
+      setErrorMsg(null);
+      const safeEmail = (u.email || '').trim() || `${u.uid}@users.somoyreport.com`;
+      const safeName = (u.displayName || safeEmail.split('@')[0] || 'Portal User').trim().slice(0, 120);
+      try {
+        await setDoc(
+          doc(db, 'users', u.uid),
+          {
+            uid: u.uid,
+            email: safeEmail,
+            displayName: safeName,
+            photoURL: (u.photoURL || '').slice(0, 500),
+            role: nextRole,
+            status: u.status || 'active',
+            updatedAt: serverTimestamp(),
+            ...(usersList.some((existing) => existing.uid === u.uid) ? {} : { createdAt: serverTimestamp() }),
+          },
+          { merge: true }
+        );
+        await onRefresh();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'রোল আপডেট করতে ব্যর্থ হয়েছে।');
+      }
+    };
+
+    const handleUserStatusToggle = async (u: PortalUser) => {
+      setErrorMsg(null);
+      const safeEmail = (u.email || '').trim() || `${u.uid}@users.somoyreport.com`;
+      const safeName = (u.displayName || safeEmail.split('@')[0] || 'Portal User').trim().slice(0, 120);
+      try {
+        await setDoc(
+          doc(db, 'users', u.uid),
+          {
+            uid: u.uid,
+            email: safeEmail,
+            displayName: safeName,
+            photoURL: (u.photoURL || '').slice(0, 500),
+            role: u.role || 'reader',
+            status: u.status === 'active' ? 'suspended' : 'active',
+            updatedAt: serverTimestamp(),
+            ...(usersList.some((existing) => existing.uid === u.uid) ? {} : { createdAt: serverTimestamp() }),
+          },
+          { merge: true }
+        );
+        await onRefresh();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'স্ট্যাটাস আপডেট করতে ব্যর্থ হয়েছে।');
+      }
+    };
+
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-base font-bold text-[#0B1B36]">Admin & Editorial Users ({usersList.length})</h2>
+            <h2 className="text-base font-bold text-[#0B1B36]">
+              Admin &amp; Editorial Users ({mergedUsers.length + unmatchedInvites.length})
+            </h2>
             <p className="text-xs text-slate-500">
               সরাসরি নিউজ পাবলিশ ও লাইভ ব্রডকাস্ট চালানোর জন্য <strong>Editor</strong>, <strong>News Manager</strong> অথবা{' '}
               <strong>Super Admin</strong> রোল দিন। (Author/Reporter শুধু ড্রাফট করতে পারে)।
@@ -539,7 +633,118 @@ export function SettingsSecurityPanel({
           </div>
         )}
 
-        <div className="overflow-x-auto">
+        {/* Mobile Card View (Prevents horizontal column clipping) */}
+        <div className="md:hidden space-y-3">
+          {mergedUsers.map((u) => (
+            <div key={u.uid} className="p-3.5 border border-slate-200 rounded-lg bg-slate-50/60 space-y-2.5 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-[#0B1B36] truncate">{u.displayName}</div>
+                  <div className="text-slate-700 break-all">{u.email}</div>
+                </div>
+                {isSuperAdmin ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleUserStatusToggle(u)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold border shrink-0 ${
+                      u.status === 'active'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-red-50 text-red-700 border-red-200'
+                    }`}
+                  >
+                    {u.status}
+                  </button>
+                ) : (
+                  <span className="text-[11px] font-semibold">{u.status}</span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded px-2.5 py-1.5">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-semibold uppercase text-slate-400 mr-1.5">UID:</span>
+                  <span className="font-mono text-[11px] text-[#0B1B36] break-all select-all">{u.uid}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyUid(u.uid)}
+                  className="px-2 py-0.5 text-[10px] font-semibold border border-slate-300 rounded bg-slate-50 text-[#0B1B36] shrink-0"
+                >
+                  {copiedUserUid === u.uid ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {isSuperAdmin ? (
+                  <select
+                    value={u.role}
+                    onChange={(e) => void handleUserRoleChange(u, e.target.value as UserRole)}
+                    className="flex-1 px-2.5 py-1.5 border border-slate-300 rounded bg-white text-xs font-medium"
+                  >
+                    <option value="super_admin">Super Admin (Full)</option>
+                    <option value="editor">Editor (Publish + Live)</option>
+                    <option value="news_manager">News Manager (Publish + Live)</option>
+                    <option value="author">Author (Draft Only)</option>
+                    <option value="reporter">Reporter (Draft Only)</option>
+                    <option value="reader">Reader (No Admin)</option>
+                  </select>
+                ) : (
+                  <span className="capitalize font-semibold">{u.role}</span>
+                )}
+                {(u.role === 'author' || u.role === 'reporter') && (
+                  <span className="px-2 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded">
+                    Draft Only
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+
+          {unmatchedInvites.map((inv) => (
+            <div key={inv.id} className="p-3.5 border border-blue-200 rounded-lg bg-blue-50/40 space-y-2 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-[#0B1B36] flex items-center gap-1.5">
+                    <span>{inv.email.split('@')[0]}</span>
+                    <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-blue-100 text-blue-800 rounded">
+                      Invited
+                    </span>
+                  </div>
+                  <div className="text-slate-700 break-all">{inv.email}</div>
+                </div>
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    title="Revoke invite"
+                    onClick={async () => {
+                      setErrorMsg(null);
+                      try {
+                        await deleteDoc(doc(db, 'admin_invites', inv.id));
+                        await loadAdminInvites();
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'ইনভাইট বাতিল করতে ব্যর্থ হয়েছে।');
+                      }
+                    }}
+                    className="p-1 text-slate-400 hover:text-red-600"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <div className="text-[11px] text-slate-500 bg-white border border-blue-100 rounded px-2.5 py-1.5">
+                UID: প্রথমবার Google লগইন করলেই স্বয়ংক্রিয়ভাবে যুক্ত হবে (Pending First Login)
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="px-2 py-0.5 text-[11px] font-semibold bg-white border border-blue-200 text-blue-800 rounded uppercase">
+                  {inv.role}
+                </span>
+                <span className="text-[11px] text-slate-500">pending login</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Desktop Table View */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
@@ -550,32 +755,28 @@ export function SettingsSecurityPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {usersList.map((u) => (
+              {mergedUsers.map((u) => (
                 <tr key={u.uid}>
                   <td className="py-2.5 pr-4 font-semibold text-[#0B1B36]">{u.displayName}</td>
                   <td className="py-2.5 px-3 text-slate-600">
                     <div>{u.email}</div>
-                    <div className="text-[10px] font-mono text-slate-400">{u.uid}</div>
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      <span className="text-[11px] font-mono text-slate-500 select-all">{u.uid}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyUid(u.uid)}
+                        className="px-1.5 py-0.5 text-[10px] border border-slate-200 rounded bg-slate-50 text-slate-600 hover:text-[#0B1B36]"
+                      >
+                        {copiedUserUid === u.uid ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
                   </td>
                   <td className="py-2.5 px-3">
                     {isSuperAdmin ? (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <select
                           value={u.role}
-                          onChange={async (e) => {
-                            setErrorMsg(null);
-                            try {
-                              await updateDoc(doc(db, 'users', u.uid), {
-                                uid: u.uid,
-                                role: e.target.value as UserRole,
-                                status: u.status || 'active',
-                                updatedAt: serverTimestamp(),
-                              });
-                              await onRefresh();
-                            } catch (err) {
-                              setErrorMsg(err instanceof Error ? err.message : 'রোল আপডেট করতে ব্যর্থ হয়েছে।');
-                            }
-                          }}
+                          onChange={(e) => void handleUserRoleChange(u, e.target.value as UserRole)}
                           className="px-2 py-1 border border-slate-200 rounded bg-white text-xs"
                         >
                           <option value="super_admin">Super Admin (Full)</option>
@@ -599,26 +800,42 @@ export function SettingsSecurityPanel({
                     {isSuperAdmin ? (
                       <button
                         type="button"
-                        onClick={async () => {
-                          setErrorMsg(null);
-                          try {
-                            await updateDoc(doc(db, 'users', u.uid), {
-                              uid: u.uid,
-                              status: u.status === 'active' ? 'suspended' : 'active',
-                              updatedAt: serverTimestamp(),
-                            });
-                            await onRefresh();
-                          } catch (err) {
-                            setErrorMsg(err instanceof Error ? err.message : 'স্ট্যাটাস আপডেট করতে ব্যর্থ হয়েছে।');
-                          }
-                        }}
-                        className="px-2 py-1 border border-slate-200 rounded text-[11px]"
+                        onClick={() => void handleUserStatusToggle(u)}
+                        className={`px-2 py-1 border rounded text-[11px] font-semibold ${
+                          u.status === 'active'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-red-50 text-red-700 border-red-200'
+                        }`}
                       >
                         {u.status}
                       </button>
                     ) : (
                       <span>{u.status}</span>
                     )}
+                  </td>
+                </tr>
+              ))}
+              {unmatchedInvites.map((inv) => (
+                <tr key={inv.id} className="bg-blue-50/30">
+                  <td className="py-2.5 pr-4 font-semibold text-[#0B1B36]">
+                    <span>{inv.email.split('@')[0]}</span>
+                    <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-semibold bg-blue-100 text-blue-800 rounded">
+                      Invited
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-600">
+                    <div>{inv.email}</div>
+                    <div className="text-[11px] text-slate-400">
+                      UID: প্রথমবার লগইন করলে স্বয়ংক্রিয় যুক্ত হবে (Pending First Login)
+                    </div>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <span className="px-2 py-1 bg-white border border-blue-200 text-blue-800 rounded text-[11px] font-semibold uppercase">
+                      {inv.role}
+                    </span>
+                  </td>
+                  <td className="py-2.5 pl-3">
+                    <span className="text-[11px] text-slate-500">pending login</span>
                   </td>
                 </tr>
               ))}
