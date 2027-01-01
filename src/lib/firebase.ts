@@ -18,7 +18,8 @@ function createDb(): Firestore {
       return initializeFirestore(
         app,
         {
-          experimentalForceLongPolling: true,
+          experimentalAutoDetectLongPolling: true,
+          ignoreUndefinedProperties: true,
           localCache: memoryLocalCache(),
         },
         firebaseConfig.firestoreDatabaseId
@@ -246,14 +247,14 @@ if (typeof window !== 'undefined') {
   if (document.readyState === 'complete') {
     setTimeout(() => {
       void testConnection();
-    }, 300);
+    }, 1200);
   } else {
     window.addEventListener(
       'load',
       () => {
         setTimeout(() => {
           void testConnection();
-        }, 300);
+        }, 1200);
       },
       { once: true }
     );

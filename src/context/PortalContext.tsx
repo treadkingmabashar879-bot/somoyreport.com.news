@@ -693,6 +693,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let unsubLive: (() => void) | null = null;
+    let attachTimer: number | null = null;
     let disposed = false;
 
     const attachLiveListener = () => {
@@ -720,14 +721,21 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       attachLiveListener();
     };
 
-    attachLiveListener();
     if (typeof window !== 'undefined') {
+      attachTimer = window.setTimeout(() => {
+        attachLiveListener();
+      }, 900);
       window.addEventListener('online', handleOnline);
+    } else {
+      attachLiveListener();
     }
 
     return () => {
       disposed = true;
       if (typeof window !== 'undefined') {
+        if (attachTimer !== null) {
+          window.clearTimeout(attachTimer);
+        }
         window.removeEventListener('online', handleOnline);
       }
       if (unsubLive) {
