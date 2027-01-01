@@ -348,7 +348,7 @@ service cloud.firestore {
           'brandNameBn', 'brandNameEn', 'taglineBn', 'taglineEn', 'logoUrl', 'faviconUrl',
           'contactEmail', 'contactPhone', 'officeAddress', 'socialLinks', 'defaultLanguage',
           'timezone', 'dateFormat', 'maintenanceMode', 'ga4MeasurementId', 'seoTitleDefault',
-          'seoDescriptionDefault', 'homepageSections', 'legalPages', 'updatedAt'
+          'seoDescriptionDefault', 'googleSiteVerification', 'homepageSections', 'legalPages', 'updatedAt'
         ])
         && data.brandNameBn is string && data.brandNameBn.size() >= 1 && data.brandNameBn.size() <= 100
         && data.brandNameEn is string && data.brandNameEn.size() >= 1 && data.brandNameEn.size() <= 100
@@ -367,6 +367,7 @@ service cloud.firestore {
         && (!('ga4MeasurementId' in data) || (data.ga4MeasurementId is string && data.ga4MeasurementId.size() <= 40))
         && (!('seoTitleDefault' in data) || (data.seoTitleDefault is string && data.seoTitleDefault.size() <= 160))
         && (!('seoDescriptionDefault' in data) || (data.seoDescriptionDefault is string && data.seoDescriptionDefault.size() <= 320))
+        && (!('googleSiteVerification' in data) || (data.googleSiteVerification is string && data.googleSiteVerification.size() <= 160))
         && (!('homepageSections' in data) || (data.homepageSections is list && data.homepageSections.size() <= 30))
         && (!('legalPages' in data) || data.legalPages is map)
         && data.updatedAt is timestamp;
@@ -438,7 +439,7 @@ service cloud.firestore {
           'autoIndexOnPublish', 'autoWebSubOnPublish', 'autoSocialWebhookOnPublish',
           'indexNowKey', 'telegramBotToken', 'telegramChatId',
           'facebookPageId', 'facebookPageAccessToken', 'webhookUrl',
-          'updatedBy', 'updatedAt'
+          'googleServiceAccountJson', 'updatedBy', 'updatedAt'
         ])
         && data.autoIndexOnPublish is bool
         && data.autoWebSubOnPublish is bool
@@ -449,6 +450,7 @@ service cloud.firestore {
         && (!('facebookPageId' in data) || (data.facebookPageId is string && data.facebookPageId.size() <= 128))
         && (!('facebookPageAccessToken' in data) || (data.facebookPageAccessToken is string && data.facebookPageAccessToken.size() <= 512))
         && (!('webhookUrl' in data) || (data.webhookUrl is string && data.webhookUrl.size() <= 1000))
+        && (!('googleServiceAccountJson' in data) || (data.googleServiceAccountJson is string && data.googleServiceAccountJson.size() <= 8000))
         && isValidId(data.updatedBy)
         && data.updatedAt is timestamp;
     }

@@ -57,7 +57,16 @@ export function SeoHead({
   useEffect(() => {
     document.title = finalTitle;
     upsertMeta('name', 'description', finalDesc);
-    if (keywords) upsertMeta('name', 'keywords', keywords);
+    if (keywords) {
+      upsertMeta('name', 'keywords', keywords);
+      if (type === 'article') {
+        upsertMeta('name', 'news_keywords', keywords);
+      }
+    }
+    const gscToken = settings.googleSiteVerification?.trim();
+    if (gscToken) {
+      upsertMeta('name', 'google-site-verification', gscToken);
+    }
     upsertMeta(
       'name',
       'robots',
@@ -97,11 +106,13 @@ export function SeoHead({
 
     // Structured data JSON-LD
     document.head.querySelectorAll('script[data-cdp-jsonld="true"]').forEach((n) => n.remove());
+    const logoUrl = resolvePublicImageUrl(settings.logoUrl, true);
     const orgSchema = {
       '@context': 'https://schema.org',
       '@type': 'NewsMediaOrganization',
       name: brand,
       url: origin,
+      logo: logoUrl ? { '@type': 'ImageObject', url: logoUrl } : undefined,
       email: settings.contactEmail || undefined,
     };
     const schemas = [orgSchema, ...jsonLd];
@@ -128,6 +139,8 @@ export function SeoHead({
     categoryName,
     jsonLd,
     settings.contactEmail,
+    settings.logoUrl,
+    settings.googleSiteVerification,
   ]);
 
   // GA4 Dynamic injection only when valid Measurement ID is configured

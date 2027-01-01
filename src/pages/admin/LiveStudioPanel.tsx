@@ -987,8 +987,13 @@ export function LiveStudioPanel({
         headlineEn: enText,
         summaryBn: summaryText,
         summaryEn: enText || summaryText,
+        contentBn: bnText ? `<p>${bnText}</p><p>${summaryText}</p>` : '',
+        contentEn: enText ? `<p>${enText}</p>` : '',
         featuredImage: finalFeaturedImage,
         categorySlug: safeCategorySlug,
+        authorName,
+        tags: postAddToSlider ? ['live-broadcast', EDITORIAL_SLIDER_TAG] : ['live-broadcast'],
+        publishedAtMs: Date.now(),
       });
 
       setPublishedArticleSlug(finalSlug);

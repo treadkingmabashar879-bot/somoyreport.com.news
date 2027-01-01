@@ -16,8 +16,13 @@ export interface PublishNotifyPayload {
   headlineEn?: string;
   summaryBn?: string;
   summaryEn?: string;
+  contentBn?: string;
+  contentEn?: string;
   featuredImage?: string;
   categorySlug?: string;
+  authorName?: string;
+  tags?: string[];
+  publishedAtMs?: number;
 }
 
 export async function triggerAutoDistribution(
@@ -62,6 +67,7 @@ export async function triggerAutoDistribution(
           autoWebSubOnPublish: configData?.autoWebSubOnPublish ?? true,
           autoSocialWebhookOnPublish: configData?.autoSocialWebhookOnPublish ?? true,
           indexNowKey: configData?.indexNowKey || '',
+          googleServiceAccountJson: configData?.googleServiceAccountJson || '',
           telegramBotToken: configData?.telegramBotToken || '',
           telegramChatId: configData?.telegramChatId || '',
           facebookPageId: configData?.facebookPageId || '',

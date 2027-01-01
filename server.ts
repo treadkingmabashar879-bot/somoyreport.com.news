@@ -2,6 +2,7 @@ import express from 'express';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
@@ -931,9 +932,10 @@ app.get('/api/analytics/article-views', (_req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Auto-Publish, Search Engine Discovery (WebSub, IndexNow) & Social Dispatch
+// Auto-Publish, Google Indexing API, Search Engine Discovery (WebSub, IndexNow) & Social Dispatch
 // ---------------------------------------------------------------------------
 const INDEXNOW_KEY_FILE = '/tmp/cdp-indexnow-key.txt';
+const DISTRIBUTION_LOGS_FILE = '/tmp/cdp-distribution-logs.json';
 let cachedIndexNowKey = (process.env.INDEXNOW_KEY || '').trim();
 try {
   if (!cachedIndexNowKey && fs.existsSync(INDEXNOW_KEY_FILE)) {
@@ -943,6 +945,20 @@ try {
   // ignore
 }
 
+function ensureIndexNowKey(): string {
+  if (cachedIndexNowKey && /^[a-zA-Z0-9_-]{8,128}$/.test(cachedIndexNowKey)) {
+    return cachedIndexNowKey;
+  }
+  const generated = crypto.randomBytes(16).toString('hex');
+  cachedIndexNowKey = generated;
+  try {
+    fs.writeFileSync(INDEXNOW_KEY_FILE, generated, 'utf8');
+  } catch {
+    // ignore
+  }
+  return generated;
+}
+
 interface DistributionLogEntry {
   id: string;
   at: string;
@@ -950,12 +966,27 @@ interface DistributionLogEntry {
   headline: string;
   results: Array<{ channel: string; ok: boolean; detail: string }>;
 }
-const distributionLogs: DistributionLogEntry[] = [];
+const distributionLogs: DistributionLogEntry[] = (() => {
+  try {
+    if (fs.existsSync(DISTRIBUTION_LOGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(DISTRIBUTION_LOGS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed.slice(0, 30) as DistributionLogEntry[];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+})();
 
 function recordDistributionLog(entry: DistributionLogEntry) {
   distributionLogs.unshift(entry);
   if (distributionLogs.length > 30) {
     distributionLogs.length = 30;
+  }
+  try {
+    fs.writeFileSync(DISTRIBUTION_LOGS_FILE, JSON.stringify(distributionLogs), 'utf8');
+  } catch {
+    // ignore
   }
 }
 
@@ -969,12 +1000,132 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 5000
   }
 }
 
-app.get('/indexnow-key.txt', (_req, res) => {
-  const key = cachedIndexNowKey.trim();
-  if (!key) {
-    res.status(404).type('text/plain').send('IndexNow key not configured');
-    return;
+function base64UrlEncode(input: string | Buffer): string {
+  return Buffer.from(input)
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+const googleIndexingTokenCache = new Map<string, { accessToken: string; expiresAt: number }>();
+
+async function publishUrlToGoogleIndexingApi(
+  rawServiceAccountJson: string,
+  targetUrl: string
+): Promise<{ channel: string; ok: boolean; detail: string }> {
+  const channel = 'Google Indexing API';
+  const trimmed = (rawServiceAccountJson || '').trim();
+  if (!trimmed) {
+    return { channel, ok: false, detail: 'Not configured' };
   }
+
+  let creds: { client_email?: string; private_key?: string; token_uri?: string };
+  try {
+    creds = JSON.parse(trimmed) as { client_email?: string; private_key?: string; token_uri?: string };
+  } catch {
+    return { channel, ok: false, detail: 'Invalid Service Account JSON' };
+  }
+
+  const clientEmail = (creds.client_email || '').trim();
+  const privateKey = (creds.private_key || '').replace(/\\n/g, '\n').trim();
+  const tokenUri = (creds.token_uri || 'https://oauth2.googleapis.com/token').trim();
+  if (!clientEmail || !privateKey.includes('PRIVATE KEY')) {
+    return { channel, ok: false, detail: 'Missing client_email or private_key' };
+  }
+
+  try {
+    let accessToken = '';
+    const cached = googleIndexingTokenCache.get(clientEmail);
+    if (cached && cached.expiresAt > Date.now() + 60_000) {
+      accessToken = cached.accessToken;
+    } else {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const headerB64 = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+      const claimB64 = base64UrlEncode(
+        JSON.stringify({
+          iss: clientEmail,
+          scope: 'https://www.googleapis.com/auth/indexing',
+          aud: tokenUri,
+          exp: nowSec + 3600,
+          iat: nowSec,
+        })
+      );
+      const signingInput = `${headerB64}.${claimB64}`;
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(signingInput);
+      signer.end();
+      const signatureB64 = base64UrlEncode(signer.sign(privateKey));
+      const assertion = `${signingInput}.${signatureB64}`;
+
+      const tokenForm = new URLSearchParams();
+      tokenForm.set('grant_type', 'urn:ietf:params:oauth:grant-type:jwt-bearer');
+      tokenForm.set('assertion', assertion);
+
+      const tokenResp = await fetchWithTimeout(
+        tokenUri,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: tokenForm.toString(),
+        },
+        6000
+      );
+      if (!tokenResp.ok) {
+        const errText = await tokenResp.text().catch(() => '');
+        return {
+          channel,
+          ok: false,
+          detail: `Auth HTTP ${tokenResp.status}${errText ? `: ${errText.slice(0, 60)}` : ''}`,
+        };
+      }
+      const tokenData = (await tokenResp.json()) as { access_token?: string; expires_in?: number };
+      if (!tokenData.access_token) {
+        return { channel, ok: false, detail: 'No access_token returned' };
+      }
+      accessToken = tokenData.access_token;
+      googleIndexingTokenCache.set(clientEmail, {
+        accessToken,
+        expiresAt: Date.now() + Number(tokenData.expires_in || 3500) * 1000,
+      });
+    }
+
+    const idxResp = await fetchWithTimeout(
+      'https://indexing.googleapis.com/v3/urlNotifications:publish',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          url: targetUrl,
+          type: 'URL_UPDATED',
+        }),
+      },
+      6000
+    );
+
+    if (idxResp.ok) {
+      return { channel, ok: true, detail: `HTTP ${idxResp.status} (Instant)` };
+    }
+    const errBody = await idxResp.text().catch(() => '');
+    return {
+      channel,
+      ok: false,
+      detail: `HTTP ${idxResp.status}${errBody.includes('Permission denied') ? ' (Add client_email as GSC Owner)' : ''}`,
+    };
+  } catch (err) {
+    return {
+      channel,
+      ok: false,
+      detail: err instanceof Error ? err.message : 'Indexing failed',
+    };
+  }
+}
+
+app.get('/indexnow-key.txt', (_req, res) => {
+  const key = ensureIndexNowKey();
   res.type('text/plain').setHeader('Cache-Control', 'no-cache').send(key);
 });
 
@@ -1004,6 +1155,18 @@ app.post('/api/distribution/ping-search', async (req, res) => {
       // ignore
     }
   }
+  const effectiveKey = bodyKey || ensureIndexNowKey();
+  const saJson =
+    (typeof req.body?.googleServiceAccountJson === 'string'
+      ? req.body.googleServiceAccountJson.trim()
+      : '') || (process.env.GOOGLE_INDEXING_SA_JSON || '').trim();
+
+  if (typeof req.body?.googleSiteVerification === 'string') {
+    cachedPortalSeoSettings = {
+      token: req.body.googleSiteVerification.trim(),
+      fetchedAt: Date.now(),
+    };
+  }
 
   const results: Array<{ channel: string; ok: boolean; detail: string }> = [];
 
@@ -1030,8 +1193,16 @@ app.post('/api/distribution/ping-search', async (req, res) => {
     });
   }
 
-  // 2. IndexNow Instant Search Engine Submission (Bing / Yandex / Naver / DuckDuckGo)
-  const effectiveKey = bodyKey || cachedIndexNowKey;
+  // 2. Google Indexing API test (if Service Account configured)
+  if (saJson) {
+    const latestSlugs = await fetchPublishedArticleSlugs().catch(() => []);
+    const targetUrl = latestSlugs[0]?.slug
+      ? `${baseUrl}/article/${encodeURIComponent(latestSlugs[0].slug)}`
+      : `${baseUrl}/`;
+    results.push(await publishUrlToGoogleIndexingApi(saJson, targetUrl));
+  }
+
+  // 3. IndexNow Instant Search Engine Submission (Bing / Yandex / Naver / DuckDuckGo)
   if (effectiveKey) {
     try {
       const host = new URL(baseUrl).hostname;
@@ -1085,8 +1256,13 @@ app.post('/api/distribution/publish-notify', async (req, res) => {
     headlineEn?: string;
     summaryBn?: string;
     summaryEn?: string;
+    contentBn?: string;
+    contentEn?: string;
     featuredImage?: string;
     categorySlug?: string;
+    authorName?: string;
+    tags?: string[];
+    publishedAtMs?: number;
   };
 
   if (!article.slug) {
@@ -1099,6 +1275,7 @@ app.post('/api/distribution/publish-notify', async (req, res) => {
     autoWebSubOnPublish?: boolean;
     autoSocialWebhookOnPublish?: boolean;
     indexNowKey?: string;
+    googleServiceAccountJson?: string;
     telegramBotToken?: string;
     telegramChatId?: string;
     facebookPageId?: string;
@@ -1106,7 +1283,8 @@ app.post('/api/distribution/publish-notify', async (req, res) => {
     webhookUrl?: string;
   };
 
-  const indexNowKey = (cfg.indexNowKey || process.env.INDEXNOW_KEY || cachedIndexNowKey || '').trim();
+  const indexNowKey =
+    (cfg.indexNowKey || process.env.INDEXNOW_KEY || '').trim() || ensureIndexNowKey();
   if (indexNowKey && indexNowKey !== cachedIndexNowKey) {
     cachedIndexNowKey = indexNowKey;
     try {
@@ -1116,11 +1294,41 @@ app.post('/api/distribution/publish-notify', async (req, res) => {
     }
   }
 
+  // Upsert article into archive mirror BEFORE notifying Google Hub / Indexing API so feeds contain it immediately
+  try {
+    const mirror = loadArchiveMirrorMap();
+    const docId = (article.id || `art_${article.slug.replace(/[^a-z0-9]/gi, '').slice(0, 24)}`).trim();
+    const existing = mirror.get(docId);
+    const nowMs = Date.now();
+    mirror.set(docId, {
+      ...(existing || {}),
+      id: docId,
+      slug: article.slug,
+      status: 'published',
+      headlineBn: article.headlineBn || existing?.headlineBn || '',
+      headlineEn: article.headlineEn || existing?.headlineEn || '',
+      summaryBn: article.summaryBn || existing?.summaryBn || '',
+      summaryEn: article.summaryEn || existing?.summaryEn || '',
+      contentBn: article.contentBn || existing?.contentBn || '',
+      contentEn: article.contentEn || existing?.contentEn || '',
+      featuredImage: article.featuredImage || existing?.featuredImage || '',
+      categorySlug: article.categorySlug || existing?.categorySlug || 'bangladesh',
+      authorName: article.authorName || existing?.authorName || 'SOMOY REPORT Desk',
+      tags: Array.isArray(article.tags) && article.tags.length > 0 ? article.tags : existing?.tags || [],
+      publishedAtMs: Number(article.publishedAtMs || existing?.publishedAtMs || nowMs),
+      updatedAtMs: nowMs,
+    });
+    persistArchiveMirrorMap(mirror);
+  } catch {
+    // non-fatal mirror pre-warm error
+  }
+
   const articleUrl = `${reqBase}/article/${encodeURIComponent(article.slug)}`;
   const shareUrl = article.id ? `${reqBase}/n/${encodeURIComponent(article.id)}` : articleUrl;
   const headline = (article.headlineBn || article.headlineEn || article.slug).trim();
   const summary = (article.summaryBn || article.summaryEn || '').trim();
   const imageUrl = article.featuredImage ? resolvePublicAssetUrl(article.featuredImage, reqBase) : '';
+  const googleSaJson = (cfg.googleServiceAccountJson || process.env.GOOGLE_INDEXING_SA_JSON || '').trim();
 
   const tasks: Array<Promise<{ channel: string; ok: boolean; detail: string }>> = [];
 
@@ -1152,6 +1360,10 @@ app.post('/api/distribution/publish-notify', async (req, res) => {
     );
   }
 
+  if (cfg.autoIndexOnPublish !== false && googleSaJson) {
+    tasks.push(publishUrlToGoogleIndexingApi(googleSaJson, articleUrl));
+  }
+
   if (cfg.autoIndexOnPublish !== false && indexNowKey) {
     tasks.push(
       (async () => {
@@ -1164,7 +1376,7 @@ app.post('/api/distribution/publish-notify', async (req, res) => {
               host,
               key: indexNowKey,
               keyLocation: `${reqBase}/indexnow-key.txt`,
-              urlList: [articleUrl, shareUrl, `${reqBase}/news-sitemap.xml`],
+              urlList: [articleUrl, `${reqBase}/news-sitemap.xml`, `${reqBase}/`],
             }),
           });
           return {
@@ -1986,15 +2198,24 @@ interface FeedArticleEntry {
   headline: string;
   headlineBn: string;
   summary: string;
+  contentHtml: string;
   featuredImage: string;
   categorySlug: string;
   authorName: string;
+  language: 'bn' | 'en' | 'both';
   tags: string[];
   publishedAt: string;
   updatedAt: string;
 }
 
-// Helper to fetch published articles from Firestore REST API + archive mirror for Sitemaps & RSS
+function stripTagsToText(htmlOrText: string): string {
+  return String(htmlOrText || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Helper to fetch published articles from Firestore REST API + archive mirror for Sitemaps, RSS & SSR HTML
 async function fetchPublishedArticleSlugs(): Promise<FeedArticleEntry[]> {
   const bySlug = new Map<string, FeedArticleEntry>();
 
@@ -2004,12 +2225,17 @@ async function fetchPublishedArticleSlugs(): Promise<FeedArticleEntry[]> {
       if (art.slug && (!art.status || art.status === 'published')) {
         const pubMs = Number(art.publishedAtMs || art.updatedAtMs || Date.now());
         const iso = new Date(pubMs).toISOString();
+        const bnBody = typeof art.contentBn === 'string' ? art.contentBn : '';
+        const enBody = typeof art.contentEn === 'string' ? art.contentEn : '';
+        const hasBn = Boolean(art.headlineBn || bnBody);
+        const hasEn = Boolean(art.headlineEn || enBody);
         bySlug.set(art.slug, {
           id: art.id || '',
           slug: art.slug,
           headline: art.headlineBn || art.headlineEn || art.slug,
           headlineBn: art.headlineBn || art.headlineEn || art.slug,
           summary: art.summaryBn || art.summaryEn || art.seoDescription || '',
+          contentHtml: bnBody || enBody || '',
           featuredImage:
             art.featuredImage ||
             (Array.isArray(art.galleryImages) ? art.galleryImages[0] : '') ||
@@ -2017,6 +2243,7 @@ async function fetchPublishedArticleSlugs(): Promise<FeedArticleEntry[]> {
             '',
           categorySlug: art.categorySlug || 'bangladesh',
           authorName: art.authorName || 'SOMOY REPORT Desk',
+          language: hasBn && hasEn ? 'both' : hasEn && !hasBn ? 'en' : 'bn',
           tags: Array.isArray(art.tags) ? art.tags.filter(Boolean) : [],
           publishedAt: iso,
           updatedAt: new Date(Number(art.updatedAtMs || pubMs)).toISOString(),
@@ -2046,6 +2273,7 @@ async function fetchPublishedArticleSlugs(): Promise<FeedArticleEntry[]> {
             value: { stringValue: 'published' },
           },
         },
+        orderBy: [{ field: { fieldPath: 'publishedAt' }, direction: 'DESCENDING' }],
         limit: 200,
       },
     };
@@ -2057,7 +2285,7 @@ async function fetchPublishedArticleSlugs(): Promise<FeedArticleEntry[]> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       },
-      4500
+      3000
     );
 
     if (resp.ok) {
@@ -2087,6 +2315,10 @@ async function fetchPublishedArticleSlugs(): Promise<FeedArticleEntry[]> {
         const tags = (f.tags?.arrayValue?.values || [])
           .map((v) => v.stringValue || '')
           .filter(Boolean);
+        const langRaw = f.language?.stringValue;
+        const langNorm: 'bn' | 'en' | 'both' =
+          langRaw === 'en' ? 'en' : langRaw === 'both' ? 'both' : 'bn';
+        const contentHtml = f.contentBn?.stringValue || f.contentEn?.stringValue || '';
 
         bySlug.set(slugVal, {
           id: docId,
@@ -2094,6 +2326,7 @@ async function fetchPublishedArticleSlugs(): Promise<FeedArticleEntry[]> {
           headline: f.headlineBn?.stringValue || f.headlineEn?.stringValue || slugVal,
           headlineBn: f.headlineBn?.stringValue || f.headlineEn?.stringValue || slugVal,
           summary: f.summaryBn?.stringValue || f.summaryEn?.stringValue || f.seoDescription?.stringValue || '',
+          contentHtml,
           featuredImage:
             f.featuredImage?.stringValue ||
             gallery[0] ||
@@ -2101,6 +2334,7 @@ async function fetchPublishedArticleSlugs(): Promise<FeedArticleEntry[]> {
             '',
           categorySlug: f.categorySlug?.stringValue || 'bangladesh',
           authorName: f.authorName?.stringValue || 'SOMOY REPORT Desk',
+          language: langNorm,
           tags,
           publishedAt: f.publishedAt?.timestampValue || new Date().toISOString(),
           updatedAt: r.document?.updateTime || new Date().toISOString(),
@@ -2190,6 +2424,44 @@ function escapeHtmlAttr(str: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function escapeHtmlText(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+let cachedPortalSeoSettings: { token: string; fetchedAt: number } | null = null;
+
+async function getGoogleSiteVerificationToken(): Promise<string> {
+  const envToken = (process.env.GOOGLE_SITE_VERIFICATION || '').trim();
+  if (cachedPortalSeoSettings && Date.now() - cachedPortalSeoSettings.fetchedAt < 60_000) {
+    return cachedPortalSeoSettings.token || envToken;
+  }
+  try {
+    const projectId = firebaseConfig.projectId;
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(dbId)}/documents/settings/portal_config?key=${encodeURIComponent(
+      firebaseConfig.apiKey
+    )}`;
+    const resp = await fetchWithTimeout(url, {}, 1800);
+    if (resp.ok) {
+      const json = (await resp.json()) as {
+        fields?: { googleSiteVerification?: { stringValue?: string } };
+      };
+      const dbToken = (json.fields?.googleSiteVerification?.stringValue || '').trim();
+      cachedPortalSeoSettings = { token: dbToken, fetchedAt: Date.now() };
+      return dbToken || envToken;
+    }
+  } catch {
+    // fallback gracefully
+  }
+  cachedPortalSeoSettings = { token: envToken, fetchedAt: Date.now() };
+  return envToken;
+}
+
 interface SocialMetaPayload {
   title: string;
   description: string;
@@ -2197,14 +2469,24 @@ interface SocialMetaPayload {
   url: string;
   type: 'website' | 'article';
   siteName: string;
+  keywords?: string;
+  publishedTime?: string;
+  modifiedTime?: string;
+  authorName?: string;
+  categorySlug?: string;
+  googleSiteVerification?: string;
+  jsonLdScripts?: string[];
+  crawlerBodyHtml?: string;
 }
 
 interface FirestoreRestDoc {
   name?: string;
+  updateTime?: string;
   fields?: Record<
     string,
     {
       stringValue?: string;
+      timestampValue?: string;
       arrayValue?: { values?: Array<{ stringValue?: string }> };
     }
   >;
@@ -2219,6 +2501,12 @@ function mapFirestoreDocToSocialArticle(docObj: FirestoreRestDoc): ArchivedNewsE
   const gallery = (f.galleryImages?.arrayValue?.values || [])
     .map((v) => v.stringValue || '')
     .filter(Boolean);
+  const tags = (f.tags?.arrayValue?.values || [])
+    .map((v) => v.stringValue || '')
+    .filter(Boolean);
+  const pubMs = f.publishedAt?.timestampValue ? Date.parse(f.publishedAt.timestampValue) : Date.now();
+  const updMs = docObj.updateTime ? Date.parse(docObj.updateTime) : pubMs;
+
   return {
     id: docId,
     slug: f.slug?.stringValue || '',
@@ -2227,11 +2515,19 @@ function mapFirestoreDocToSocialArticle(docObj: FirestoreRestDoc): ArchivedNewsE
     headlineEn: f.headlineEn?.stringValue || '',
     summaryBn: f.summaryBn?.stringValue || '',
     summaryEn: f.summaryEn?.stringValue || '',
+    contentBn: f.contentBn?.stringValue || '',
+    contentEn: f.contentEn?.stringValue || '',
     seoTitle: f.seoTitle?.stringValue || '',
     seoDescription: f.seoDescription?.stringValue || '',
+    seoKeywords: f.seoKeywords?.stringValue || '',
     featuredImage: f.featuredImage?.stringValue || '',
     galleryImages: gallery,
     videoUrl: f.videoUrl?.stringValue || '',
+    categorySlug: f.categorySlug?.stringValue || 'bangladesh',
+    authorName: f.authorName?.stringValue || 'SOMOY REPORT Desk',
+    tags,
+    publishedAtMs: Number.isFinite(pubMs) ? pubMs : Date.now(),
+    updatedAtMs: Number.isFinite(updMs) ? updMs : Date.now(),
   };
 }
 
@@ -2262,7 +2558,7 @@ async function findPublishedArticleForMeta(params: {
 
   const fetchDocById = async (docId: string): Promise<ArchivedNewsEntry | null> => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
+    const timeout = setTimeout(() => controller.abort(), 2500);
     try {
       const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         projectId
@@ -2280,7 +2576,7 @@ async function findPublishedArticleForMeta(params: {
 
   const fetchDocBySlug = async (slugValue: string): Promise<ArchivedNewsEntry | null> => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
+    const timeout = setTimeout(() => controller.abort(), 2500);
     try {
       const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         projectId
@@ -2353,17 +2649,61 @@ async function resolveRequestSocialMeta(req: express.Request): Promise<SocialMet
     lookupSlug = decodeURIComponent(reqPath.slice(9).replace(/\/+$/, ''));
   }
 
+  const googleSiteVerification = await getGoogleSiteVerificationToken();
+  const logoUrl = `${baseUrl}${DEFAULT_OG_IMAGE_PATH}`;
+
+  const orgSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'NewsMediaOrganization',
+    name: 'SOMOY REPORT – সময় রিপোর্ট',
+    url: baseUrl,
+    logo: { '@type': 'ImageObject', url: logoUrl },
+  };
+
   const defaultMeta: SocialMetaPayload = {
     siteName: 'SOMOY REPORT – সময় রিপোর্ট',
     title: 'SOMOY REPORT – সময় রিপোর্ট | International Bilingual News Portal',
     description:
       'Independent international news portal delivering verified reporting from Bangladesh and around the world in Bengali and English.',
-    image: `${baseUrl}${DEFAULT_OG_IMAGE_PATH}`,
+    image: logoUrl,
     url: `${baseUrl}${reqPath === '/' ? '/' : reqPath}`,
     type: 'website',
+    googleSiteVerification,
+    jsonLdScripts: [JSON.stringify(orgSchema)],
   };
 
   if (!lookupId && !lookupSlug) {
+    if (reqPath === '/' || reqPath.startsWith('/category/')) {
+      const catSlug = reqPath.startsWith('/category/')
+        ? decodeURIComponent(reqPath.slice(10).replace(/\/+$/, ''))
+        : '';
+      const latest = (await fetchPublishedArticleSlugs().catch(() => []))
+        .filter((a) => !catSlug || catSlug === 'latest' || a.categorySlug === catSlug)
+        .slice(0, 25);
+      const websiteSchema = {
+        '@context': 'https://schema.org',
+        '@type': 'WebSite',
+        name: defaultMeta.siteName,
+        url: baseUrl,
+        potentialAction: {
+          '@type': 'SearchAction',
+          target: `${baseUrl}/search?q={search_term_string}`,
+          'query-input': 'required name=search_term_string',
+        },
+      };
+      defaultMeta.jsonLdScripts = [JSON.stringify(orgSchema), JSON.stringify(websiteSchema)];
+      if (latest.length > 0) {
+        const listItems = latest
+          .map(
+            (a) =>
+              `<li><article><h2><a href="${escapeHtmlAttr(`${baseUrl}/article/${encodeURIComponent(a.slug)}`)}">${escapeHtmlText(a.headline)}</a></h2><p>${escapeHtmlText(a.summary)}</p><time datetime="${escapeHtmlAttr(a.publishedAt)}">${escapeHtmlText(a.publishedAt)}</time></article></li>`
+          )
+          .join('');
+        defaultMeta.crawlerBodyHtml = `<main aria-label="Latest News"><h1>${escapeHtmlText(
+          catSlug ? `${catSlug} - ${defaultMeta.siteName}` : defaultMeta.siteName
+        )}</h1><p>${escapeHtmlText(defaultMeta.description)}</p><ul>${listItems}</ul></main>`;
+      }
+    }
     return defaultMeta;
   }
 
@@ -2383,19 +2723,84 @@ async function resolveRequestSocialMeta(req: express.Request): Promise<SocialMet
     extractYouTubeThumbServer(art.videoUrl) ||
     '';
   const resolvedImage = resolvePublicAssetUrl(rawImg, baseUrl);
-  const sharePath = art.id
-    ? `/n/${encodeURIComponent(art.id)}`
-    : art.slug
+  // Canonical URL MUST match sitemap.xml (/article/:slug)
+  const canonicalPath = art.slug
     ? `/article/${encodeURIComponent(art.slug)}`
+    : art.id
+    ? `/n/${encodeURIComponent(art.id)}`
     : reqPath;
+  const canonicalUrl = `${baseUrl}${canonicalPath}`;
+  const publishedIso = art.publishedAtMs
+    ? new Date(Number(art.publishedAtMs)).toISOString()
+    : new Date().toISOString();
+  const modifiedIso = art.updatedAtMs
+    ? new Date(Number(art.updatedAtMs)).toISOString()
+    : publishedIso;
+  const authorName = String(art.authorName || 'SOMOY REPORT Desk').trim();
+  const categorySlug = String(art.categorySlug || 'bangladesh').trim();
+  const tags = Array.isArray(art.tags) ? art.tags.filter(Boolean) : [];
+  const keywords = String(art.seoKeywords || tags.join(', ') || '').trim();
+  const bodyPlain = stripTagsToText(
+    String(art.contentBn || art.contentEn || summary || headline)
+  ).slice(0, 5000);
+
+  const newsArticleSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'NewsArticle',
+    mainEntityOfPage: {
+      '@type': 'WebPage',
+      '@id': canonicalUrl,
+    },
+    headline,
+    description: summary || defaultMeta.description,
+    image: [resolvedImage],
+    datePublished: publishedIso,
+    dateModified: modifiedIso,
+    inLanguage: 'bn',
+    articleSection: categorySlug,
+    keywords: keywords || undefined,
+    isAccessibleForFree: true,
+    author: [{ '@type': 'Person', name: authorName }],
+    publisher: orgSchema,
+  };
+
+  const breadcrumbSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+      { '@type': 'ListItem', position: 2, name: categorySlug, item: `${baseUrl}/category/${encodeURIComponent(categorySlug)}` },
+      { '@type': 'ListItem', position: 3, name: headline, item: canonicalUrl },
+    ],
+  };
+
+  const crawlerBodyHtml = `<main><article><h1>${escapeHtmlText(headline)}</h1><p>${escapeHtmlText(
+    summary
+  )}</p><div><span>${escapeHtmlText(authorName)}</span> · <time datetime="${escapeHtmlAttr(
+    publishedIso
+  )}">${escapeHtmlText(publishedIso)}</time></div><img src="${escapeHtmlAttr(
+    resolvedImage
+  )}" alt="${escapeHtmlAttr(headline)}" /><div><p>${escapeHtmlText(bodyPlain)}</p></div></article></main>`;
 
   return {
     siteName: defaultMeta.siteName,
     title: `${headline} | SOMOY REPORT`,
     description: summary || defaultMeta.description,
     image: resolvedImage,
-    url: `${baseUrl}${sharePath}`,
+    url: canonicalUrl,
     type: 'article',
+    keywords,
+    publishedTime: publishedIso,
+    modifiedTime: modifiedIso,
+    authorName,
+    categorySlug,
+    googleSiteVerification,
+    jsonLdScripts: [
+      JSON.stringify(orgSchema),
+      JSON.stringify(newsArticleSchema),
+      JSON.stringify(breadcrumbSchema),
+    ],
+    crawlerBodyHtml,
   };
 }
 
@@ -2433,6 +2838,27 @@ function injectSocialMetaIntoHtml(html: string, meta: SocialMetaPayload): string
     /<meta\b[^>]*\bname=["']description["'][^>]*>/i,
     `<meta name="description" content="${escDesc}" />`
   );
+  if (meta.googleSiteVerification) {
+    out = upsertTag(
+      out,
+      /<meta\b[^>]*\bname=["']google-site-verification["'][^>]*>/i,
+      `<meta name="google-site-verification" content="${escapeHtmlAttr(meta.googleSiteVerification)}" />`
+    );
+  }
+  if (meta.keywords) {
+    out = upsertTag(
+      out,
+      /<meta\b[^>]*\bname=["']keywords["'][^>]*>/i,
+      `<meta name="keywords" content="${escapeHtmlAttr(meta.keywords)}" />`
+    );
+    if (meta.type === 'article') {
+      out = upsertTag(
+        out,
+        /<meta\b[^>]*\bname=["']news_keywords["'][^>]*>/i,
+        `<meta name="news_keywords" content="${escapeHtmlAttr(meta.keywords)}" />`
+      );
+    }
+  }
   out = upsertTag(
     out,
     /<meta\b[^>]*\bproperty=["']og:site_name["'][^>]*>/i,
@@ -2488,6 +2914,34 @@ function injectSocialMetaIntoHtml(html: string, meta: SocialMetaPayload): string
     /<meta\b[^>]*\bproperty=["']og:image:alt["'][^>]*>/i,
     `<meta property="og:image:alt" content="${escTitle}" />`
   );
+  if (meta.publishedTime) {
+    out = upsertTag(
+      out,
+      /<meta\b[^>]*\bproperty=["']article:published_time["'][^>]*>/i,
+      `<meta property="article:published_time" content="${escapeHtmlAttr(meta.publishedTime)}" />`
+    );
+  }
+  if (meta.modifiedTime) {
+    out = upsertTag(
+      out,
+      /<meta\b[^>]*\bproperty=["']article:modified_time["'][^>]*>/i,
+      `<meta property="article:modified_time" content="${escapeHtmlAttr(meta.modifiedTime)}" />`
+    );
+  }
+  if (meta.authorName) {
+    out = upsertTag(
+      out,
+      /<meta\b[^>]*\bproperty=["']article:author["'][^>]*>/i,
+      `<meta property="article:author" content="${escapeHtmlAttr(meta.authorName)}" />`
+    );
+  }
+  if (meta.categorySlug) {
+    out = upsertTag(
+      out,
+      /<meta\b[^>]*\bproperty=["']article:section["'][^>]*>/i,
+      `<meta property="article:section" content="${escapeHtmlAttr(meta.categorySlug)}" />`
+    );
+  }
   out = upsertTag(
     out,
     /<link\b[^>]*\brel=["']canonical["'][^>]*>/i,
@@ -2508,6 +2962,20 @@ function injectSocialMetaIntoHtml(html: string, meta: SocialMetaPayload): string
     /<meta\b[^>]*\bname=["']twitter:image["'][^>]*>/i,
     `<meta name="twitter:image" content="${escImg}" />`
   );
+
+  if (Array.isArray(meta.jsonLdScripts) && meta.jsonLdScripts.length > 0) {
+    const ldTags = meta.jsonLdScripts
+      .map(
+        (jsonStr) =>
+          `<script type="application/ld+json" data-ssr-jsonld="true">${jsonStr.replace(/<\//g, '<\\/')}</script>`
+      )
+      .join('\n    ');
+    out = out.replace('</head>', `    ${ldTags}\n  </head>`);
+  }
+
+  if (meta.crawlerBodyHtml) {
+    out = out.replace(/<div\s+id=["']root["']\s*>\s*<\/div>/i, `<div id="root">${meta.crawlerBodyHtml}</div>`);
+  }
 
   return out;
 }
@@ -2561,7 +3029,7 @@ ${articles
   .map((a) => {
     const imgUrl = resolvePublicAssetUrl(a.featuredImage, baseUrl);
     return `  <url>
-    <loc>${escapeXml(`${baseUrl}/article/${a.slug}`)}</loc>
+    <loc>${escapeXml(`${baseUrl}/article/${encodeURIComponent(a.slug)}`)}</loc>
     <lastmod>${escapeXml(a.updatedAt)}</lastmod>
     <changefreq>hourly</changefreq>
     <image:image>
@@ -2579,7 +3047,10 @@ ${articles
 
 app.get('/news-sitemap.xml', async (req, res) => {
   const baseUrl = resolveBaseUrl(req);
-  const articles = await fetchPublishedArticleSlugs();
+  const allArticles = await fetchPublishedArticleSlugs();
+  const cutoffMs = Date.now() - 48 * 3600 * 1000;
+  const fresh48h = allArticles.filter((a) => Date.parse(a.publishedAt) >= cutoffMs);
+  const articles = (fresh48h.length > 0 ? fresh48h : allArticles.slice(0, 30)).slice(0, 1000);
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
@@ -2588,13 +3059,14 @@ app.get('/news-sitemap.xml', async (req, res) => {
 ${articles
   .map((a) => {
     const imgUrl = resolvePublicAssetUrl(a.featuredImage, baseUrl);
+    const newsLang = a.language === 'en' ? 'en' : 'bn';
     const kw = a.tags.length > 0 ? `\n      <news:keywords>${escapeXml(a.tags.slice(0, 8).join(', '))}</news:keywords>` : '';
     return `  <url>
-    <loc>${escapeXml(`${baseUrl}/article/${a.slug}`)}</loc>
+    <loc>${escapeXml(`${baseUrl}/article/${encodeURIComponent(a.slug)}`)}</loc>
     <news:news>
       <news:publication>
         <news:name>SOMOY REPORT</news:name>
-        <news:language>bn</news:language>
+        <news:language>${newsLang}</news:language>
       </news:publication>
       <news:publication_date>${escapeXml(a.publishedAt)}</news:publication_date>
       <news:title>${escapeXml(a.headline)}</news:title>${kw}
@@ -2620,6 +3092,7 @@ app.get(['/rss.xml', '/feed.xml'], async (req, res) => {
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"
      xmlns:atom="http://www.w3.org/2005/Atom"
+     xmlns:content="http://purl.org/rss/1.0/modules/content/"
      xmlns:dc="http://purl.org/dc/elements/1.1/"
      xmlns:media="http://search.yahoo.com/mrss/">
   <channel>
@@ -2636,6 +3109,11 @@ ${articles
     const imgUrl = resolvePublicAssetUrl(a.featuredImage, baseUrl);
     const imgMime = inferOgImageMime(imgUrl);
     const pubDate = new Date(a.publishedAt).toUTCString();
+    const safeCdataBody = (a.contentHtml || `<p>${escapeHtmlText(a.summary || a.headline)}</p>`).replace(
+      /\]\]>/g,
+      ']]]]><![CDATA[>'
+    );
+    const richHtml = `<p><img src="${escapeHtmlAttr(imgUrl)}" alt="${escapeHtmlAttr(a.headline)}" /></p>${safeCdataBody}`;
     return `    <item>
       <title>${escapeXml(a.headline)}</title>
       <link>${escapeXml(link)}</link>
@@ -2644,6 +3122,7 @@ ${articles
       <category>${escapeXml(a.categorySlug)}</category>
       <dc:creator>${escapeXml(a.authorName)}</dc:creator>
       <description>${escapeXml(a.summary || a.headline)}</description>
+      <content:encoded><![CDATA[${richHtml}]]></content:encoded>
       <media:content url="${escapeXml(imgUrl)}" medium="image" type="${escapeXml(imgMime)}" width="1200" height="630" />
       <enclosure url="${escapeXml(imgUrl)}" length="0" type="${escapeXml(imgMime)}" />
     </item>`;
@@ -2674,7 +3153,7 @@ function isHtmlPageRequest(req: express.Request): boolean {
   const ua = String(req.get('user-agent') || '');
   return (
     accept.includes('text/html') ||
-    /facebookexternalhit|Facebot|WhatsApp|Twitterbot|LinkedInBot|TelegramBot|Slackbot|Discordbot/i.test(ua)
+    /Googlebot|Google-InspectionTool|Feedfetcher-Google|bingbot|Applebot|AdsBot-Google|Mediapartners-Google|DuckDuckBot|YandexBot|facebookexternalhit|Facebot|WhatsApp|Twitterbot|LinkedInBot|TelegramBot|Slackbot|Discordbot/i.test(ua)
   );
 }
 

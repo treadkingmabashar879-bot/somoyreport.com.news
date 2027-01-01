@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePortal } from '../../context/PortalContext';
+import { triggerAutoDistribution } from '../../lib/autoDistribute';
 import { auth, db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   extractVideoPosterFile,
@@ -334,6 +335,22 @@ export function SliderManagerPanel({
           throw firstErr;
         }
       }
+
+      void triggerAutoDistribution({
+        id: articleId,
+        slug: finalSlug,
+        headlineBn: clampText(bnText, 300),
+        headlineEn: clampText(enText, 300),
+        summaryBn: clampText(summaryText, 1000),
+        summaryEn: clampText(enText || summaryText, 1000),
+        contentBn: bnText ? `<p>${bnText}</p>${summaryBn.trim() ? `<p>${summaryBn.trim()}</p>` : ''}` : '',
+        contentEn: enText ? `<p>${enText}</p>` : '',
+        featuredImage: clampText(featuredImage.trim(), 1000),
+        categorySlug: safeCategorySlug,
+        authorName: clampText(authorName, 120),
+        tags: [EDITORIAL_SLIDER_TAG],
+        publishedAtMs: Date.now(),
+      });
 
       setHeadlineBn('');
       setHeadlineEn('');

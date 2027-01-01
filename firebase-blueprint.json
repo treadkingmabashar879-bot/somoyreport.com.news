@@ -246,6 +246,7 @@
         "ga4MeasurementId": { "type": "string", "maxLength": 40 },
         "seoTitleDefault": { "type": "string", "maxLength": 160 },
         "seoDescriptionDefault": { "type": "string", "maxLength": 320 },
+        "googleSiteVerification": { "type": "string", "maxLength": 160 },
         "homepageSections": { "type": "array" },
         "legalPages": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -332,6 +333,7 @@
         "facebookPageId": { "type": "string", "maxLength": 128 },
         "facebookPageAccessToken": { "type": "string", "maxLength": 512 },
         "webhookUrl": { "type": "string", "maxLength": 1000 },
+        "googleServiceAccountJson": { "type": "string", "maxLength": 8000 },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

@@ -50,7 +50,12 @@ import {
   UI_COPY,
 } from '../lib/i18n';
 import { hydrateMediaBlobToObjectUrl, useResolvedMediaSrc } from '../lib/mediaBlobResolver';
-import { buildArticleSharePath, pickArticleSocialImage, resolvePublicOrigin } from '../lib/publicUrl';
+import {
+  buildArticleCanonicalPath,
+  pickArticleSocialImage,
+  resolvePublicImageUrl,
+  resolvePublicOrigin,
+} from '../lib/publicUrl';
 import { isSafeUrl, sanitizeHtml } from '../lib/sanitize';
 import { toTimestampMs } from '../lib/searchIndex';
 import { classifyVideoSource } from '../lib/videoUtils';
@@ -414,16 +419,40 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
 
   const publicOrigin = resolvePublicOrigin();
   const socialImage = pickArticleSocialImage(article);
+  const canonicalPath = buildArticleCanonicalPath(article.slug, article.id);
+  const canonicalUrl = `${publicOrigin}${canonicalPath}`;
+  const publishedMs = toTimestampMs(article.publishedAt) || toTimestampMs(article.createdAt);
+  const modifiedMs = toTimestampMs(article.updatedAt) || publishedMs;
+  const publishedIso = publishedMs ? new Date(publishedMs).toISOString() : undefined;
+  const modifiedIso = modifiedMs ? new Date(modifiedMs).toISOString() : publishedIso;
+  const brandName = lang === 'bn' ? settings.brandNameBn : settings.brandNameEn;
+  const publisherLogoUrl = resolvePublicImageUrl(settings.logoUrl, true);
+  const articleKeywords =
+    article.seoKeywords || (Array.isArray(article.tags) ? article.tags.filter(Boolean).join(', ') : '');
 
   const newsArticleJsonLd = {
     '@context': 'https://schema.org',
     '@type': 'NewsArticle',
+    mainEntityOfPage: {
+      '@type': 'WebPage',
+      '@id': canonicalUrl,
+    },
     headline: article.seoTitle || headline,
     description: article.seoDescription || summary,
     image: socialImage ? [socialImage] : undefined,
-    datePublished: article.publishedAt && 'toDate' in article.publishedAt ? article.publishedAt.toDate().toISOString() : undefined,
-    dateModified: article.updatedAt && 'toDate' in article.updatedAt ? article.updatedAt.toDate().toISOString() : undefined,
+    datePublished: publishedIso,
+    dateModified: modifiedIso,
+    inLanguage: lang === 'bn' ? 'bn' : 'en',
+    articleSection: categoryName,
+    keywords: articleKeywords || undefined,
+    isAccessibleForFree: true,
     author: [{ '@type': 'Person', name: article.authorName }],
+    publisher: {
+      '@type': 'NewsMediaOrganization',
+      name: brandName,
+      url: publicOrigin,
+      logo: publisherLogoUrl ? { '@type': 'ImageObject', url: publisherLogoUrl } : undefined,
+    },
   };
 
   const breadcrumbJsonLd = {
@@ -446,11 +475,13 @@ export function ArticlePage({ slug, articleId, onNavigate }: ArticlePageProps) {
       <SeoHead
         title={article.seoTitle || headline}
         description={article.seoDescription || summary}
-        keywords={article.seoKeywords}
+        keywords={articleKeywords}
         image={socialImage}
-        canonicalPath={buildArticleSharePath(article.slug, article.id)}
+        canonicalPath={canonicalPath}
         type="article"
         noIndex={article.status !== 'published'}
+        publishedTime={publishedIso}
+        modifiedTime={modifiedIso}
         authorName={article.authorName}
         categoryName={categoryName}
         jsonLd={[newsArticleJsonLd, breadcrumbJsonLd]}

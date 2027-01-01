@@ -36,6 +36,20 @@ export function resolvePublicOrigin(): string {
   return CANONICAL_PUBLIC_ORIGIN;
 }
 
+export function buildArticleCanonicalPath(slug: string, fallbackId?: string): string {
+  const cleanSlug = (slug || '').trim().replace(/^\/+/, '');
+  if (cleanSlug) {
+    return `/article/${encodeURIComponent(cleanSlug)}`;
+  }
+  const cleanId = (fallbackId || '').trim();
+  return cleanId ? `/n/${encodeURIComponent(cleanId)}` : '/';
+}
+
+export function buildArticleCanonicalUrl(slug: string, fallbackId?: string): string {
+  const origin = resolvePublicOrigin();
+  return `${origin}${buildArticleCanonicalPath(slug, fallbackId)}`;
+}
+
 export function buildArticleSharePath(slug: string, articleId?: string): string {
   const cleanId = (articleId || '').trim();
   if (cleanId && /^[a-zA-Z0-9_-]{3,80}$/.test(cleanId)) {

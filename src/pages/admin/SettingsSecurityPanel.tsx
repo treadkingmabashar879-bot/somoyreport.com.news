@@ -183,6 +183,7 @@ export function SettingsSecurityPanel({
         ga4MeasurementId: form.ga4MeasurementId || '',
         seoTitleDefault: form.seoTitleDefault || '',
         seoDescriptionDefault: form.seoDescriptionDefault || '',
+        googleSiteVerification: form.googleSiteVerification || '',
         homepageSections: form.homepageSections || DEFAULT_HOMEPAGE_SECTIONS,
         legalPages: form.legalPages || DEFAULT_LEGAL_PAGES,
         updatedAt: serverTimestamp(),

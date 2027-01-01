@@ -522,8 +522,16 @@ export function ArticleEditor({
         headlineEn: String(payload.headlineEn || ''),
         summaryBn: String(payload.summaryBn || ''),
         summaryEn: String(payload.summaryEn || ''),
+        contentBn: String(payload.contentBn || ''),
+        contentEn: String(payload.contentEn || ''),
         featuredImage: String(payload.featuredImage || ''),
         categorySlug: String(payload.categorySlug || ''),
+        authorName: String(payload.authorName || ''),
+        tags: Array.isArray(payload.tags) ? (payload.tags as string[]) : [],
+        publishedAtMs:
+          existingArticle?.publishedAt && 'toMillis' in existingArticle.publishedAt
+            ? existingArticle.publishedAt.toMillis()
+            : nowMs,
       });
     }
 

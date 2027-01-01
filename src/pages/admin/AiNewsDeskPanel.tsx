@@ -238,8 +238,12 @@ export function AiNewsDeskPanel({
       headlineEn: art.headlineEn,
       summaryBn: art.summaryBn,
       summaryEn: art.summaryEn,
+      contentBn: art.contentBn,
+      contentEn: art.contentEn,
       featuredImage: chosenPhoto,
       categorySlug: art.categorySlug,
+      authorName: art.authorName,
+      tags: art.tags,
     });
 
     try {

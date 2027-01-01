@@ -88,8 +88,12 @@ export function ArticleListPanel({
           headlineEn: art.headlineEn,
           summaryBn: art.summaryBn,
           summaryEn: art.summaryEn,
+          contentBn: art.contentBn,
+          contentEn: art.contentEn,
           featuredImage: art.featuredImage,
           categorySlug: art.categorySlug,
+          authorName: art.authorName,
+          tags: art.tags,
         });
       }
       await onRefresh();

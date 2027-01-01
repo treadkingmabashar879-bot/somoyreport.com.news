@@ -266,6 +266,7 @@ export interface PortalSettings {
   ga4MeasurementId?: string;
   seoTitleDefault?: string;
   seoDescriptionDefault?: string;
+  googleSiteVerification?: string;
   homepageSections?: HomepageSectionConfig[];
   legalPages?: Record<LegalPageKey, LegalPageContent>;
   updatedAt?: Timestamp | Date;
@@ -323,6 +324,7 @@ export interface DistributionConfig {
   facebookPageId?: string;
   facebookPageAccessToken?: string;
   webhookUrl?: string;
+  googleServiceAccountJson?: string;
   updatedBy: string;
   updatedAt?: Timestamp | Date;
 }
